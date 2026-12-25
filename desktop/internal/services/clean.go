@@ -78,6 +78,14 @@ type CleanService struct {
 	mu       sync.RWMutex
 	lastScan *CleanScanResult
 	lastRaw  []CleanItem
+
+	// Optional hooks for deterministic unit testing (nil uses real macOS/Mole implementations).
+	homeDir     string
+	trashFn     func(paths []string, sizes map[string]int64) analyzecore.TrashResult
+	sudoFn      func(ctx context.Context, reason string) (bool, error)
+	procSnapFn  func() string
+	whitelistFn func() []string
+	bridgeRunFn func(ctx context.Context, opts runner.RunOptions) error
 }
 
 func NewCleanService(hub *Hub, r *runner.Runner) *CleanService {
@@ -313,11 +321,12 @@ func (s *CleanService) PrecheckSelection(selectedIDs []string) CleanPrecheckResu
 	return pre
 }
 
-// Execute dispatches user-selected items with Aera's 5-gate safety guard:
+// Execute dispatches user-selected items with Aera's 5-gate safety guard using strict exact-path allowlists:
 //   - dryRun=true: runs full 5-gate pre-flight validation + size tally with ZERO disk modifications.
-//   - moveToTrash=true (default safe mode): moves exact selected user paths straight into macOS
-//     Finder Trash (reversible "Put Back") without running broad blacklist shell deletes.
-//   - moveToTrash=false: runs validated non-conflicting items through Mole's clean/purge/installer bridges.
+//   - moveToTrash=true (default safe mode): moves ONLY exact validated user paths straight into macOS
+//     Finder Trash (reversible "Put Back"). NEVER permanently deletes anything and NEVER invokes clean_bridge.sh.
+//   - moveToTrash=false (permanent mode): passes ONLY exact validated allowlisted paths via --paths-file
+//     to clean/purge/installer bridges; if admin auth is canceled, system paths are dropped and never executed.
 func (s *CleanService) Execute(parent context.Context, selectedIDs []string, includeSystem bool, moveToTrash bool, dryRun bool) (CleanExecuteResult, error) {
 	ctx, done := s.hub.StartTask(parent, "clean")
 	defer done()
@@ -333,19 +342,34 @@ func (s *CleanService) Execute(parent context.Context, selectedIDs []string, inc
 	s.mu.RUnlock()
 
 	var picked []CleanItem
-	var cleanExcludedPaths []string
+	unselectedCount := 0
 	for _, item := range raw {
 		if selectedSet[item.ID] {
 			picked = append(picked, item)
-		} else if item.Source == "clean" && item.Path != "" {
-			cleanExcludedPaths = append(cleanExcludedPaths, item.Path)
+		} else if item.Path != "" {
+			unselectedCount++
 		}
 	}
 
-	home, _ := os.UserHomeDir()
-	wlCfg, _ := NewWhitelistService("").Load()
-	procs := SnapshotRunningProcesses()
-	pre, safeUserItems, safeSudoItems := PrecheckCleanItems(picked, home, wlCfg.CleanPatterns, procs)
+	home := s.homeDir
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	var wlPatterns []string
+	if s.whitelistFn != nil {
+		wlPatterns = s.whitelistFn()
+	} else {
+		wlCfg, _ := NewWhitelistService("").Load()
+		wlPatterns = wlCfg.CleanPatterns
+	}
+	var procs string
+	if s.procSnapFn != nil {
+		procs = s.procSnapFn()
+	} else {
+		procs = SnapshotRunningProcesses()
+	}
+
+	pre, safeUserItems, safeSudoItems := PrecheckCleanItems(picked, home, wlPatterns, procs)
 
 	if pre.SkippedRunning > 0 {
 		s.hub.Log("clean", "warn", fmt.Sprintf("安全守卫已自动跳过正在运行的应用缓存（%d 项：%s）", pre.SkippedRunning, strings.Join(pre.RunningApps, "、")))
@@ -354,17 +378,34 @@ func (s *CleanService) Execute(parent context.Context, selectedIDs []string, inc
 		s.hub.Log("clean", "warn", fmt.Sprintf("安全红线已拦截 %d 项高敏路径（%s）", pre.BlockedSafe, strings.Join(pre.BlockedReasons, "；")))
 	}
 
-	// Dry-Run simulation mode: zero disk writes, return verified safety report immediately!
+	// Dry-Run simulation mode: zero disk writes, return verified safety report immediately.
 	if dryRun {
-		s.hub.Log("clean", "info", fmt.Sprintf("模拟试跑完成：通过校验 %d 项（可释放 %s），跳过运行中 %d 项，护栏拦截 %d 项（未修改任何文件）",
-			pre.SafeCount, formatOpLogBytes(pre.SafeBytes), pre.SkippedRunning, pre.BlockedSafe))
+		dryCount := pre.SafeCount
+		dryBytes := pre.SafeBytes
+		if moveToTrash && len(safeSudoItems) > 0 {
+			// In Trash mode, system items are never permanently deleted; reflect only trashable user items.
+			dryCount = len(safeUserItems)
+			dryBytes = 0
+			for _, it := range safeUserItems {
+				if it.SizeKnown && it.SizeBytes > 0 && it.CoveredBy == "" {
+					dryBytes += it.SizeBytes
+				}
+			}
+			s.hub.Log("clean", "warn", fmt.Sprintf("移入废纸篓模式暂不支持系统级路径，已排除 %d 项系统级缓存", len(safeSudoItems)))
+		}
+		verb := "预计释放"
+		if moveToTrash {
+			verb = "预计移入废纸篓"
+		}
+		s.hub.Log("clean", "info", fmt.Sprintf("模拟试跑完成：通过校验 %d 项（%s %s），跳过运行中 %d 项，护栏拦截 %d 项（未修改任何文件）",
+			dryCount, verb, formatOpLogBytes(dryBytes), pre.SkippedRunning, pre.BlockedSafe))
 		return CleanExecuteResult{
-			FreedBytes:     pre.SafeBytes,
-			ItemsCleaned:   pre.SafeCount,
-			SystemIncluded: includeSystem && pre.SudoCount > 0,
+			FreedBytes:     dryBytes,
+			ItemsCleaned:   dryCount,
+			SystemIncluded: !moveToTrash && includeSystem && pre.SudoCount > 0,
 			MoveToTrash:    moveToTrash,
 			DryRun:         true,
-			ExcludedCount:  len(cleanExcludedPaths) + pre.WhitelistSkip,
+			ExcludedCount:  unselectedCount + pre.WhitelistSkip,
 			SkippedRunning: pre.SkippedRunning,
 			RunningApps:    pre.RunningApps,
 			BlockedSafe:    pre.BlockedSafe,
@@ -378,119 +419,148 @@ func (s *CleanService) Execute(parent context.Context, selectedIDs []string, inc
 	failedCount := 0
 	authorizedSystem := false
 
-	// SAFE DEFAULT MODE: Move exact validated user-level paths directly to macOS Finder Trash!
-	// Zero blacklist ambiguity, 100% reversible via macOS Trash "Put Back".
-	if moveToTrash && len(safeUserItems) > 0 {
+	// SAFE DEFAULT MODE (moveToTrash=true): ONLY move exact validated user-level paths into macOS Finder Trash.
+	// NEVER falls through to permanent shell deletion, even when includeSystem=true!
+	if moveToTrash {
+		if len(safeSudoItems) > 0 {
+			s.hub.Log("clean", "warn", fmt.Sprintf("「移入废纸篓」模式不支持系统级路径，已安全跳过 %d 项系统级缓存（如需清理系统级项，请切换为「彻底删除」模式）", len(safeSudoItems)))
+		}
+		if len(safeUserItems) > 0 {
+			s.hub.Emit("aera:clean:progress", CleanProgressEvent{
+				Phase:   "execute",
+				Section: fmt.Sprintf("安全移入废纸篓（%d 项）", len(safeUserItems)),
+			})
+			paths := make([]string, 0, len(safeUserItems))
+			sizes := make(map[string]int64, len(safeUserItems))
+			seen := make(map[string]bool, len(safeUserItems))
+			for _, item := range safeUserItems {
+				if item.Path == "" || seen[item.Path] {
+					continue
+				}
+				seen[item.Path] = true
+				paths = append(paths, item.Path)
+				if item.SizeKnown && item.SizeBytes > 0 && item.CoveredBy == "" {
+					sizes[item.Path] = item.SizeBytes
+				}
+			}
+
+			trashImpl := s.trashFn
+			if trashImpl == nil {
+				trashImpl = analyzecore.TrashPaths
+			}
+			tr := trashImpl(paths, sizes)
+			totalCleaned += len(tr.RemovedPaths)
+			failedCount += len(tr.Failed)
+			for _, rp := range tr.RemovedPaths {
+				totalFreed += sizes[rp]
+			}
+			if len(tr.RemovedPaths) > 0 {
+				if s.trashFn == nil {
+					AppendSafeCleanOpLog("CLEAN-TRASH", len(tr.RemovedPaths), totalFreed)
+				}
+				s.hub.Log("clean", "success", fmt.Sprintf("已安全移入废纸篓 %d 项（约 %s，清空废纸篓后释放空间），确认无误前随时可右键放回原处",
+					len(tr.RemovedPaths), formatOpLogBytes(totalFreed)))
+			}
+			if len(tr.Failed) > 0 {
+				s.hub.Log("clean", "warn", fmt.Sprintf("有 %d 项因权限或文件已消失未能移入废纸篓", len(tr.Failed)))
+			}
+		}
+
+		res := CleanExecuteResult{
+			FreedBytes:     totalFreed,
+			ItemsCleaned:   totalCleaned,
+			SystemIncluded: false,
+			MoveToTrash:    true,
+			DryRun:         false,
+			ExcludedCount:  unselectedCount + pre.WhitelistSkip + len(safeSudoItems),
+			SkippedRunning: pre.SkippedRunning,
+			RunningApps:    pre.RunningApps,
+			BlockedSafe:    pre.BlockedSafe,
+			BlockedReasons: pre.BlockedReasons,
+			FailedCount:    failedCount,
+			DurationMs:     time.Since(start).Milliseconds(),
+		}
+		return res, nil
+	}
+
+	// PERMANENT DELETE MODE (moveToTrash=false): Strict exact-path allowlists ONLY (--paths-file).
+	var (
+		cleanUserPaths []string
+		cleanSudoPaths []string
+		purgePaths     []string
+		installerPaths []string
+	)
+	seenPath := make(map[string]bool, len(safeUserItems)+len(safeSudoItems))
+	addUnique := func(dst *[]string, p string) {
+		if p == "" || seenPath[p] {
+			return
+		}
+		seenPath[p] = true
+		*dst = append(*dst, p)
+	}
+
+	for _, item := range safeUserItems {
+		switch item.Source {
+		case "purge":
+			addUnique(&purgePaths, item.Path)
+		case "installer":
+			addUnique(&installerPaths, item.Path)
+		default:
+			addUnique(&cleanUserPaths, item.Path)
+		}
+	}
+	if includeSystem {
+		for _, item := range safeSudoItems {
+			addUnique(&cleanSudoPaths, item.Path)
+		}
+	}
+
+	// Request admin authorization strictly BEFORE executing any system paths; if canceled, drop all system paths.
+	if len(cleanSudoPaths) > 0 {
+		sudoImpl := s.sudoFn
+		if sudoImpl == nil {
+			sudoImpl = macos.EnsureSudoSession
+		}
+		ok, err := sudoImpl(ctx, "Aera 需要管理员权限以彻底删除所选系统级缓存。")
+		if err == nil && ok {
+			authorizedSystem = true
+		} else {
+			s.hub.Log("clean", "warn", fmt.Sprintf("已取消管理员授权，本次跳过 %d 项系统级路径", len(cleanSudoPaths)))
+			cleanSudoPaths = nil
+		}
+	}
+
+	runBridge := s.bridgeRunFn
+	if runBridge == nil {
+		runBridge = s.runner.Run
+	}
+
+	// 1. Run clean_bridge.sh execute with exact --paths-file allowlist (NEVER broad perform_cleanup!).
+	cleanExecPaths := make([]string, 0, len(cleanUserPaths)+len(cleanSudoPaths))
+	cleanExecPaths = append(cleanExecPaths, cleanUserPaths...)
+	cleanExecPaths = append(cleanExecPaths, cleanSudoPaths...)
+	if len(cleanExecPaths) > 0 {
+		f, err := writeTempLines("aera-clean-paths-*.txt", cleanExecPaths)
+		if err != nil {
+			return CleanExecuteResult{}, err
+		}
+		defer func() { _ = os.Remove(f) }()
+
+		args := []string{"execute", "--paths-file", f}
+		if authorizedSystem && len(cleanSudoPaths) > 0 {
+			args = append(args, "--include-system")
+		}
+
 		s.hub.Emit("aera:clean:progress", CleanProgressEvent{
 			Phase:   "execute",
-			Section: fmt.Sprintf("安全移入废纸篓（%d 项）", len(safeUserItems)),
+			Section: fmt.Sprintf("精确彻底删除（%d 项）", len(cleanExecPaths)),
 		})
-		paths := make([]string, 0, len(safeUserItems))
-		sizes := make(map[string]int64, len(safeUserItems))
-		seen := make(map[string]bool, len(safeUserItems))
-		for _, item := range safeUserItems {
-			if item.Path == "" || seen[item.Path] {
-				continue
-			}
-			seen[item.Path] = true
-			paths = append(paths, item.Path)
-			if item.SizeKnown && item.SizeBytes > 0 && item.CoveredBy == "" {
-				sizes[item.Path] = item.SizeBytes
-			}
-		}
-
-		tr := analyzecore.TrashPaths(paths, sizes)
-		totalCleaned += len(tr.RemovedPaths)
-		failedCount += len(tr.Failed)
-		for _, rp := range tr.RemovedPaths {
-			totalFreed += sizes[rp]
-		}
-		if len(tr.RemovedPaths) > 0 {
-			AppendSafeCleanOpLog("CLEAN-TRASH", len(tr.RemovedPaths), totalFreed)
-			s.hub.Log("clean", "success", fmt.Sprintf("已安全移入废纸篓 %d 项（%s），确认无误后可清空废纸篓或随时放回原处",
-				len(tr.RemovedPaths), formatOpLogBytes(totalFreed)))
-		}
-		if len(tr.Failed) > 0 {
-			s.hub.Log("clean", "warn", fmt.Sprintf("有 %d 项因权限或文件已消失未能移入废纸篓", len(tr.Failed)))
-		}
-	}
-
-	// Permanent delete mode (or explicit admin-only system items when includeSystem=true)
-	var (
-		bridgeCleanCount int
-		bridgeNeedsSudo  bool
-		purgePaths       []string
-		installerPaths   []string
-	)
-	if !moveToTrash {
-		// In permanent mode, also explicitly exclude any items that were blocked or running-app skipped!
-		safeIDSet := make(map[string]bool, len(safeUserItems)+len(safeSudoItems))
-		for _, it := range safeUserItems {
-			safeIDSet[it.ID] = true
-		}
-		for _, it := range safeSudoItems {
-			safeIDSet[it.ID] = true
-		}
-		for _, item := range picked {
-			if !safeIDSet[item.ID] {
-				if item.Source == "clean" && item.Path != "" {
-					cleanExcludedPaths = append(cleanExcludedPaths, item.Path)
-				}
-				continue
-			}
-			switch item.Source {
-			case "purge":
-				if item.Path != "" {
-					purgePaths = append(purgePaths, item.Path)
-				}
-			case "installer":
-				if item.Path != "" {
-					installerPaths = append(installerPaths, item.Path)
-				}
-			default:
-				bridgeCleanCount++
-				if item.RequiresSudo {
-					bridgeNeedsSudo = true
-				}
-			}
-		}
-	} else if includeSystem && len(safeSudoItems) > 0 {
-		// Trash mode + explicit system admin items: exclude all user items from clean_bridge
-		for _, it := range safeUserItems {
-			if it.Source == "clean" && it.Path != "" {
-				cleanExcludedPaths = append(cleanExcludedPaths, it.Path)
-			}
-		}
-		bridgeCleanCount = len(safeSudoItems)
-		bridgeNeedsSudo = true
-	}
-
-	// 1. Run clean_bridge.sh if permanent mode or sudo system items remain.
-	if bridgeCleanCount > 0 {
-		args := []string{"execute"}
-		if len(cleanExcludedPaths) > 0 {
-			f, err := writeTempLines("aera-clean-exclude-*.txt", cleanExcludedPaths)
-			if err != nil {
-				return CleanExecuteResult{}, err
-			}
-			defer func() { _ = os.Remove(f) }()
-			args = append(args, "--exclude-file", f)
-		}
-		if includeSystem && bridgeNeedsSudo {
-			ok, err := macos.EnsureSudoSession(ctx, "Aera 需要管理员权限以清理所选系统级缓存。")
-			if err == nil && ok {
-				authorizedSystem = true
-				args = append(args, "--include-system")
-			} else {
-				s.hub.Log("clean", "warn", "未获得管理员授权，自动跳过系统级项")
-			}
-		}
-
 		var summary struct {
 			FreedBytes   int64 `json:"freed_bytes"`
 			ItemsCleaned int   `json:"items_cleaned"`
+			FailedCount  int   `json:"failed_count"`
 		}
-		if err := s.runner.Run(ctx, runner.RunOptions{
+		if err := runBridge(ctx, runner.RunOptions{
 			TaskID:  "clean-exec",
 			Module:  "clean",
 			Script:  "clean_bridge.sh",
@@ -498,19 +568,7 @@ func (s *CleanService) Execute(parent context.Context, selectedIDs []string, inc
 			Timeout: 10 * time.Minute,
 			OnLog:   s.hub.AppendLog,
 			OnEvent: func(ev runner.BridgeEvent) {
-				if ev.Type == "section" {
-					var sec struct {
-						Index int    `json:"index"`
-						Name  string `json:"name"`
-					}
-					if json.Unmarshal(ev.Data, &sec) == nil {
-						s.hub.Emit("aera:clean:progress", CleanProgressEvent{
-							Phase:   "execute",
-							Index:   sec.Index,
-							Section: sec.Name,
-						})
-					}
-				} else if ev.Type == "summary" {
+				if ev.Type == "summary" {
 					_ = json.Unmarshal(ev.Data, &summary)
 				}
 			},
@@ -519,6 +577,7 @@ func (s *CleanService) Execute(parent context.Context, selectedIDs []string, inc
 		}
 		totalFreed += summary.FreedBytes
 		totalCleaned += summary.ItemsCleaned
+		failedCount += summary.FailedCount
 	}
 
 	// 2. Run purge_bridge.sh for selected project build artifacts (permanent mode only).
@@ -534,7 +593,7 @@ func (s *CleanService) Execute(parent context.Context, selectedIDs []string, inc
 			FreedBytes   int64 `json:"freed_bytes"`
 			ItemsCleaned int   `json:"items_cleaned"`
 		}
-		if err := s.runner.Run(ctx, runner.RunOptions{
+		if err := runBridge(ctx, runner.RunOptions{
 			TaskID:  "purge-exec",
 			Module:  "purge",
 			Script:  "purge_bridge.sh",
@@ -566,7 +625,7 @@ func (s *CleanService) Execute(parent context.Context, selectedIDs []string, inc
 			FreedBytes   int64 `json:"freed_bytes"`
 			ItemsCleaned int   `json:"items_cleaned"`
 		}
-		if err := s.runner.Run(ctx, runner.RunOptions{
+		if err := runBridge(ctx, runner.RunOptions{
 			TaskID:  "installer-exec",
 			Module:  "installer",
 			Script:  "installer_bridge.sh",
@@ -589,9 +648,9 @@ func (s *CleanService) Execute(parent context.Context, selectedIDs []string, inc
 		FreedBytes:     totalFreed,
 		ItemsCleaned:   totalCleaned,
 		SystemIncluded: authorizedSystem,
-		MoveToTrash:    moveToTrash,
+		MoveToTrash:    false,
 		DryRun:         false,
-		ExcludedCount:  len(cleanExcludedPaths) + pre.WhitelistSkip,
+		ExcludedCount:  unselectedCount + pre.WhitelistSkip,
 		SkippedRunning: pre.SkippedRunning,
 		RunningApps:    pre.RunningApps,
 		BlockedSafe:    pre.BlockedSafe,
@@ -599,7 +658,7 @@ func (s *CleanService) Execute(parent context.Context, selectedIDs []string, inc
 		FailedCount:    failedCount,
 		DurationMs:     time.Since(start).Milliseconds(),
 	}
-	s.hub.Log("clean", "success", fmt.Sprintf("清理完成（%dms）：处理 %d 项，释放 %s", res.DurationMs, res.ItemsCleaned, formatOpLogBytes(res.FreedBytes)))
+	s.hub.Log("clean", "success", fmt.Sprintf("彻底删除完成（%dms）：处理 %d 项，释放 %s", res.DurationMs, res.ItemsCleaned, formatOpLogBytes(res.FreedBytes)))
 	return res, nil
 }
 

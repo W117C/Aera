@@ -140,11 +140,14 @@ var forbiddenPathSegments = []string{
 	"/library/calendars",
 	"/library/contacts",
 	"/library/cookies",
+	"/.ssh",
+	"/.gnupg",
+	"/.aws",
+	"/.kube",
+}
+
+var forbiddenPathSubstrings = []string{
 	".photoslibrary",
-	".ssh",
-	".gnupg",
-	".aws",
-	".kube",
 }
 
 var forbiddenBaseNames = map[string]bool{
@@ -169,8 +172,8 @@ var forbiddenBaseNames = map[string]bool{
 }
 
 // ValidateSafeCleanPath executes Aera's independent 5-gate Go safety verification on a path.
-// It checks: absolute cleanliness, symlink rejection, hardcoded system/user redlines,
-// app credential/DB/cookie protection, and shared Mole whitelist patterns.
+// It checks: absolute cleanliness, direct & ancestor symlink rejection, canonical real-path resolution,
+// hardcoded system/user redlines, app credential/DB/cookie protection, and shared Mole whitelist patterns.
 func ValidateSafeCleanPath(rawPath, homeDir string, whitelistPatterns []string) (bool, string) {
 	p := strings.TrimSpace(rawPath)
 	if p == "" {
@@ -179,78 +182,152 @@ func ValidateSafeCleanPath(rawPath, homeDir string, whitelistPatterns []string) 
 	if homeDir == "" {
 		homeDir, _ = os.UserHomeDir()
 	}
+	homeClean := ""
+	if homeDir != "" {
+		homeClean = filepath.Clean(homeDir)
+	}
 	if p == "~" {
-		p = homeDir
-	} else if strings.HasPrefix(p, "~/") && homeDir != "" {
-		p = filepath.Join(homeDir, p[2:])
+		p = homeClean
+	} else if strings.HasPrefix(p, "~/") && homeClean != "" {
+		p = filepath.Join(homeClean, p[2:])
 	}
 	clean := filepath.Clean(p)
 	if !filepath.IsAbs(clean) || strings.Contains(clean, "..") {
 		return false, "非法的相对路径"
 	}
 
+	// Gate 1 (Lexical): Run all redline & whitelist checks on the lexical path first.
+	if ok, reason := validateNormalizedCleanPath(clean, homeClean, whitelistPatterns); !ok {
+		return false, reason
+	}
+
+	// Gate 2 (Symlink & Ancestor Escape Protection):
+	// 2a. Direct symlink leaf is always refused.
+	if info, err := os.Lstat(clean); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return false, "拒绝处理符号链接以防路径逃逸"
+	}
+	// 2b. Walk every ancestor directory; reject any user-space symlink parent component
+	// (only canonical macOS OS root aliases /var, /tmp, /etc -> /private/* are allowed).
+	if symAncestor, found := findNonOSSymlinkAncestor(clean); found {
+		return false, fmt.Sprintf("路径包含符号链接父目录（%s），拒绝清理以防路径逃逸", filepath.Base(symAncestor))
+	}
+	// 2c. Resolve the longest existing ancestor through EvalSymlinks (works even if the leaf does
+	// not exist yet) and re-run EVERY redline + whitelist rule against the canonical real path.
+	resolvedPath := resolveLongestExisting(clean)
+	resolvedHome := resolveLongestExisting(homeClean)
+	if resolvedPath != clean || resolvedHome != homeClean {
+		if ok, reason := validateNormalizedCleanPath(resolvedPath, resolvedHome, whitelistPatterns); !ok {
+			return false, "真实目标路径命中安全保护：" + reason
+		}
+	}
+
+	return true, ""
+}
+
+// findNonOSSymlinkAncestor walks every ancestor prefix of clean from root to parent and returns
+// the first symlink component that is not one of macOS's standard /var, /tmp, /etc root aliases.
+func findNonOSSymlinkAncestor(clean string) (string, bool) {
+	parent := filepath.Dir(clean)
+	if parent == "/" || parent == "." || parent == "" {
+		return "", false
+	}
+	parts := strings.Split(strings.TrimPrefix(parent, "/"), "/")
+	cur := ""
+	for _, seg := range parts {
+		if seg == "" {
+			continue
+		}
+		cur += "/" + seg
+		if cur == "/var" || cur == "/tmp" || cur == "/etc" {
+			continue
+		}
+		if info, err := os.Lstat(cur); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return cur, true
+		}
+	}
+	return "", false
+}
+
+// resolveLongestExisting resolves symlinks on the deepest existing ancestor of p and re-attaches
+// any trailing non-existent segments so symlinked parents are caught even for not-yet-existing leaves.
+func resolveLongestExisting(p string) string {
+	if p == "" {
+		return ""
+	}
+	clean := filepath.Clean(p)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		return filepath.Clean(resolved)
+	}
+	var tail []string
+	cur := clean
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := append([]string{resolved}, tail...)
+			return filepath.Clean(filepath.Join(parts...))
+		}
+	}
+}
+
+func hasPathSegment(lowPath, seg string) bool {
+	return strings.HasSuffix(lowPath, seg) || strings.Contains(lowPath, seg+"/")
+}
+
+func validateNormalizedCleanPath(clean, homeClean string, whitelistPatterns []string) (bool, string) {
 	// Gate 1: Hardcoded system & user root redlines (never delete root/user personal roots).
 	exactForbidden := map[string]bool{
-		"/":            true,
-		"/System":      true,
-		"/usr":         true,
-		"/bin":         true,
-		"/sbin":        true,
-		"/etc":         true,
-		"/private":     true,
-		"/var":         true,
+		"/":             true,
+		"/System":       true,
+		"/usr":          true,
+		"/bin":          true,
+		"/sbin":         true,
+		"/etc":          true,
+		"/private":      true,
+		"/private/etc":  true,
+		"/private/var":  true,
+		"/var":          true,
 		"/Applications": true,
-		"/Users":       true,
-		"/Library":     true,
+		"/Users":        true,
+		"/Library":      true,
 	}
-	if homeDir != "" {
-		h := filepath.Clean(homeDir)
-		exactForbidden[h] = true
-		exactForbidden[filepath.Join(h, "Desktop")] = true
-		exactForbidden[filepath.Join(h, "Documents")] = true
-		exactForbidden[filepath.Join(h, "Downloads")] = true
-		exactForbidden[filepath.Join(h, "Pictures")] = true
-		exactForbidden[filepath.Join(h, "Movies")] = true
-		exactForbidden[filepath.Join(h, "Music")] = true
-		exactForbidden[filepath.Join(h, "Library")] = true
-		exactForbidden[filepath.Join(h, "Library", "Application Support")] = true
-		exactForbidden[filepath.Join(h, "Library", "Caches")] = true
-		exactForbidden[filepath.Join(h, "Library", "Preferences")] = true
-		exactForbidden[filepath.Join(h, "Library", "Containers")] = true
-		exactForbidden[filepath.Join(h, "Library", "Group Containers")] = true
+	if homeClean != "" {
+		exactForbidden[homeClean] = true
+		exactForbidden[filepath.Join(homeClean, "Desktop")] = true
+		exactForbidden[filepath.Join(homeClean, "Documents")] = true
+		exactForbidden[filepath.Join(homeClean, "Downloads")] = true
+		exactForbidden[filepath.Join(homeClean, "Pictures")] = true
+		exactForbidden[filepath.Join(homeClean, "Movies")] = true
+		exactForbidden[filepath.Join(homeClean, "Music")] = true
+		exactForbidden[filepath.Join(homeClean, "Library")] = true
+		exactForbidden[filepath.Join(homeClean, "Library", "Application Support")] = true
+		exactForbidden[filepath.Join(homeClean, "Library", "Caches")] = true
+		exactForbidden[filepath.Join(homeClean, "Library", "Preferences")] = true
+		exactForbidden[filepath.Join(homeClean, "Library", "Containers")] = true
+		exactForbidden[filepath.Join(homeClean, "Library", "Group Containers")] = true
 	}
 	if exactForbidden[clean] {
 		return false, "系统或用户根目录红线保护"
 	}
 
-	// Gate 2: Refuse direct symlinks or symlinked parent escape into protected personal folders.
-	if info, err := os.Lstat(clean); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 {
-			return false, "拒绝处理符号链接以防路径逃逸"
-		}
-		if resolved, err := filepath.EvalSymlinks(clean); err == nil {
-			resolvedLow := strings.ToLower(resolved)
-			if homeDir != "" {
-				for _, sub := range []string{"desktop", "documents", "pictures", "movies", "music", "library/keychains", "library/cloudstorage"} {
-					prot := strings.ToLower(filepath.Join(homeDir, sub))
-					if resolvedLow == prot || strings.HasPrefix(resolvedLow, prot+"/") {
-						// Allow explicit installer files inside Downloads, never Desktop/Documents/Keychains/CloudStorage
-						return false, "符号链接指向受保护个人目录"
-					}
-				}
-			}
-		}
-	}
-
 	// Gate 3: Sensitive subpath & credential/DB filename redlines.
 	low := strings.ToLower(clean)
 	for _, seg := range forbiddenPathSegments {
-		if strings.Contains(low, seg) {
-			return false, "命中敏感数据红线（钥匙串/网盘/个人库）"
+		if hasPathSegment(low, seg) {
+			return false, "命中敏感数据红线（钥匙串/密钥/网盘/个人库）"
 		}
 	}
-	if homeDir != "" {
-		hLow := strings.ToLower(filepath.Clean(homeDir))
+	for _, sub := range forbiddenPathSubstrings {
+		if strings.Contains(low, sub) {
+			return false, "命中敏感数据红线（照片图库）"
+		}
+	}
+	if homeClean != "" {
+		hLow := strings.ToLower(homeClean)
 		for _, personal := range []string{"/desktop/", "/documents/", "/pictures/", "/movies/", "/music/"} {
 			if strings.HasPrefix(low, hLow+personal) {
 				return false, "命中个人文件目录红线"
@@ -262,15 +339,15 @@ func ValidateSafeCleanPath(rawPath, homeDir string, whitelistPatterns []string) 
 	if forbiddenBaseNames[base] || strings.HasSuffix(base, ".keychain") || strings.HasSuffix(base, ".keychain-db") {
 		return false, "命中应用凭证/数据库保护（" + filepath.Base(clean) + "）"
 	}
-	// Also refuse traversing directly inside Local Storage / IndexedDB / Session Storage
+	// Also refuse traversing directly inside Local Storage / IndexedDB / Session Storage / Cookies
 	for _, sub := range []string{"/local storage/", "/session storage/", "/indexeddb/", "/cookies/"} {
 		if strings.Contains(low, sub) {
 			return false, "命中应用登录态与存储目录保护"
 		}
 	}
 
-	// Gate 4: Shared ~/.config/mole/whitelist double-check.
-	if matchesWhitelist(clean, homeDir, whitelistPatterns) {
+	// Gate 4: Shared ~/.config/mole/whitelist double-check (both lexical and resolved patterns).
+	if matchesWhitelist(clean, homeClean, whitelistPatterns) {
 		return false, "命中白名单保护"
 	}
 
@@ -292,11 +369,17 @@ func matchesWhitelist(cleanPath, homeDir string, patterns []string) bool {
 			pat = filepath.Join(homeDir, pat[2:])
 		}
 		pat = filepath.Clean(pat)
-		if cleanPath == pat || strings.HasPrefix(cleanPath, pat+"/") {
-			return true
+		candidates := []string{pat}
+		if rp := resolveLongestExisting(pat); rp != "" && rp != pat {
+			candidates = append(candidates, rp)
 		}
-		if matched, err := filepath.Match(pat, cleanPath); err == nil && matched {
-			return true
+		for _, c := range candidates {
+			if cleanPath == c || strings.HasPrefix(cleanPath, c+"/") {
+				return true
+			}
+			if matched, err := filepath.Match(c, cleanPath); err == nil && matched {
+				return true
+			}
 		}
 		if strings.HasSuffix(pat, "/*") {
 			prefix := strings.TrimSuffix(pat, "/*")

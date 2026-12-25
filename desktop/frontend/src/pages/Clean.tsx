@@ -418,9 +418,9 @@ export const CleanPage: React.FC<CleanPageProps> = ({
               style={{ color: lastExecResult.dry_run ? 'var(--status-warn)' : 'var(--status-ok)' }}
             >
               {lastExecResult.dry_run
-                ? `模拟试跑通过（未删任何文件）· 预计释放 ${formatBytes(lastExecResult.freed_bytes)}`
+                ? `模拟试跑通过（未删任何文件）· ${lastExecResult.move_to_trash ? '预计移入废纸篓' : '预计释放'} ${formatBytes(lastExecResult.freed_bytes)}`
                 : lastExecResult.move_to_trash
-                  ? `已安全移入废纸篓 ${formatBytes(lastExecResult.freed_bytes)}`
+                  ? `已移入废纸篓 ${formatBytes(lastExecResult.freed_bytes)}（清空后释放空间）`
                   : `${dict.clean.freed} ${formatBytes(lastExecResult.freed_bytes)}`}
             </span>
             <span style={{ color: 'var(--text-secondary)' }}>
@@ -815,7 +815,11 @@ export const CleanPage: React.FC<CleanPageProps> = ({
             precheck && precheck.blocked_safe > 0
               ? `Go 安全红线已自动拦下 ${precheck.blocked_safe} 项高敏路径。`
               : '',
-            includeSystem && stats.hasSudo ? dict.clean.confirmSudo : '',
+            moveToTrash && includeSystem && precheck && precheck.sudo_count > 0
+              ? `「移入废纸篓」模式暂不支持系统级路径，本次将自动跳过 ${precheck.sudo_count} 项系统级缓存（如需清理系统级项请切到「彻底删除」）。`
+              : !moveToTrash && includeSystem && stats.hasSudo
+                ? dict.clean.confirmSudo
+                : '',
           ]
             .filter(Boolean)
             .join(' ') || undefined
