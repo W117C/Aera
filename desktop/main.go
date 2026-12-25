@@ -9,7 +9,6 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/options/mac"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 //go:embed all:frontend/dist
@@ -33,8 +32,10 @@ func main() {
 		OnStartup:        app.startup,
 		OnDomReady:       app.domReady,
 		OnBeforeClose: func(ctx context.Context) (prevent bool) {
-			// True quit-on-close: terminate main Wails/WebKit process completely (0 MB when closed).
-			wailsRuntime.Quit(ctx)
+			// True quit-on-close: NEVER call wailsRuntime.Quit(ctx) inside OnBeforeClose because Wails'
+			// Quit() invokes OnBeforeClose again (causing an infinite recursion hang on Cmd+Q / close).
+			// Returning false lets Wails terminate the window & process cleanly once.
+			app.beginShutdown()
 			return false
 		},
 		OnShutdown:       app.shutdown,

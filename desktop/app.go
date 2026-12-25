@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"sync"
+	"time"
 
 	"github.com/aera-app/aera/desktop/internal/audit"
 	"github.com/aera-app/aera/desktop/internal/hwdetail"
@@ -41,9 +43,10 @@ type App struct {
 	optimize  *services.OptimizeService
 	auditSvc  *services.AuditService
 	smartScan *services.SmartScanService
-	history   *services.HistoryService
-	whitelist *services.WhitelistService
-	initErr   error
+	history      *services.HistoryService
+	whitelist    *services.WhitelistService
+	initErr      error
+	shutdownOnce sync.Once
 }
 
 // NewApp constructs Aera's backend services.
@@ -109,11 +112,31 @@ func (a *App) domReady(ctx context.Context) {
 	}
 }
 
+// beginShutdown tears down in-flight scans and child process groups immediately and idempotently.
+// Called from both OnBeforeClose (before WKWebView teardown) and OnShutdown so Cmd+Q never hangs.
+func (a *App) beginShutdown() {
+	a.shutdownOnce.Do(func() {
+		// 1. Silence Wails JS event emission immediately so background scans never deadlock a closing WebView.
+		a.hub.SetEmitter(nil)
+		// 2. Stop telemetry loop and cancel every active scan context (SmartScan, Clean, Analyze, Audit).
+		a.status.Stop()
+		a.hub.CancelAll()
+		// 3. Kill all active shell bridge process groups immediately (no orphan find/du/bash subshells).
+		if a.runner != nil {
+			a.runner.KillAllImmediate()
+		}
+		// 4. Non-blocking sudo timestamp revocation (no-op unless sudo was actually used).
+		go macos.RevokeSudoSession()
+		// 5. Hard failsafe: if WKWebView stalls tearing down an in-flight IPC promise, still exit cleanly.
+		time.AfterFunc(900*time.Millisecond, func() {
+			os.Exit(0)
+		})
+	})
+}
+
 func (a *App) shutdown(ctx context.Context) {
 	// NOTE: Intentionally keep standalone AeraMenu.app helper alive if enabled (process split!)
-	macos.RevokeSudoSession()
-	a.status.Stop()
-	a.hub.CancelAll()
+	a.beginShutdown()
 }
 
 // ConsumeLaunchRoute returns a one-shot target route passed by AeraMenu (e.g. "clean").

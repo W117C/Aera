@@ -81,3 +81,52 @@ sleep 15
 		t.Fatalf("cancellation took too long: %v", time.Since(start))
 	}
 }
+
+func TestRunnerKillAllImmediate(t *testing.T) {
+	tmp := t.TempDir()
+	script := filepath.Join(tmp, "nested_sleep.sh")
+	body := `#!/bin/bash
+(sleep 30) &
+wait
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+
+	r := &Runner{MoleRoot: tmp, BridgeDir: tmp}
+	done := make(chan error, 1)
+	go func() {
+		done <- r.Run(context.Background(), RunOptions{
+			TaskID: "t-kill",
+			Module: "clean",
+			Script: "nested_sleep.sh",
+		})
+	}()
+
+	// Wait briefly for the process group to register, then simulate Cmd+Q immediate shutdown.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		r.activeMu.Lock()
+		n := len(r.activePGIDs)
+		r.activeMu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	start := time.Now()
+	r.KillAllImmediate()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatalf("expected non-nil error after KillAllImmediate")
+		}
+		if elapsed := time.Since(start); elapsed > 1*time.Second {
+			t.Fatalf("KillAllImmediate took too long: %v", elapsed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("Run did not exit promptly after KillAllImmediate")
+	}
+}

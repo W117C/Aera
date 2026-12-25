@@ -85,7 +85,17 @@ echo "==> Bundling Mole core & Aera bridges into Aera.app..."
 "$SCRIPT_DIR/bundle_resources.sh" "$APP_BUNDLE"
 
 echo "==> Signing helper & main bundle..."
-SIGN_ID="${AERA_CODESIGN_IDENTITY:--}"
+SIGN_ID="${AERA_CODESIGN_IDENTITY:-}"
+if [ -z "$SIGN_ID" ]; then
+    # If the developer created a local self-signed "Aera Local Dev" Code Signing certificate in Keychain Access,
+    # prefer it automatically so macOS TCC Full Disk Access survives rebuilds without rotating cdhash.
+    if security find-identity -v -p codesigning 2>/dev/null | grep -q '"Aera Local Dev"'; then
+        SIGN_ID="Aera Local Dev"
+    else
+        SIGN_ID="-"
+    fi
+fi
+echo "    Using codesign identity: $SIGN_ID"
 codesign --force --deep --sign "$SIGN_ID" "$HELPER_APP" 2>/dev/null || true
 codesign --force --deep --sign "$SIGN_ID" "$APP_BUNDLE" 2>/dev/null || true
 

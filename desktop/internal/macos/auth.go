@@ -8,7 +8,11 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
+	"time"
 )
+
+var sudoTicketRequested atomic.Bool
 
 // HasSudoSession checks non-interactively whether a valid sudo credential ticket exists.
 func HasSudoSession(ctx context.Context) bool {
@@ -63,6 +67,7 @@ func EnsureSudoSession(ctx context.Context, reason string) (bool, error) {
 		return false, err
 	}
 
+	sudoTicketRequested.Store(true)
 	cmd := exec.CommandContext(ctx, "/usr/bin/sudo", "-A", "-v")
 	cmd.Env = append(os.Environ(), "SUDO_ASKPASS="+askpassPath)
 	if err := cmd.Run(); err != nil {
@@ -77,5 +82,10 @@ func RevokeSudoSession() {
 	if os.Getenv("MOLE_TEST_NO_AUTH") == "1" || os.Getenv("AERA_TEST_NO_AUTH") == "1" {
 		return
 	}
-	_ = exec.Command("/usr/bin/sudo", "-k").Run()
+	if !sudoTicketRequested.Swap(false) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer cancel()
+	_ = exec.CommandContext(ctx, "/usr/bin/sudo", "-k").Run()
 }

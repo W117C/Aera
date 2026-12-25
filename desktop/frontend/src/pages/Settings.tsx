@@ -65,6 +65,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [newPurgePath, setNewPurgePath] = useState('');
   const [testingWatchdog, setTestingWatchdog] = useState(false);
   const [watchdogMsg, setWatchdogMsg] = useState('');
+  const [copiedResetCmd, setCopiedResetCmd] = useState(false);
+
+  const fdaResetCmd = 'tccutil reset SystemPolicyAllFiles io.aera.desktop';
+  const handleCopyFDAReset = () => {
+    void navigator.clipboard?.writeText(fdaResetCmd).then(() => {
+      setCopiedResetCmd(true);
+      window.setTimeout(() => setCopiedResetCmd(false), 1800);
+    });
+  };
 
   const updatePref = (patch: Partial<prefs.Preferences>) => {
     void onSavePreferences(prefs.Preferences.createFrom({ ...preferences, ...patch }));
@@ -359,9 +368,29 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     {dict.settings.permissionsDesc}
                   </div>
                   {fda && !fda.granted && (
-                    <div className="mt-1 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                      若列表中已开但仍未授，请先点「−」删旧条目再点「+」重选当前应用并重启
-                      {fda.app_bundle_path ? `（${shortenHome(fda.app_bundle_path, homeDir)}）` : ''}
+                    <div className="mt-1.5 space-y-1 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                      <div>
+                        若系统设置中点「−」删不掉旧条目或重加仍未生效（常见于 ad-hoc 重编后 TCC 残留旧签名记录），可在终端执行官方重置命令后重新添加当前应用：
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <code
+                          className="rounded px-2 py-0.5 font-mono text-[10px]"
+                          style={{ background: 'rgba(14, 20, 35, 0.72)', color: 'var(--text-secondary)' }}
+                        >
+                          {fdaResetCmd}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={handleCopyFDAReset}
+                          className="cursor-pointer rounded-full px-2.5 py-0.5 text-[10px] font-medium transition hover:bg-[var(--bg-hover)]"
+                          style={{ background: 'rgba(244, 246, 250, 0.08)', color: 'var(--text-primary)' }}
+                        >
+                          {copiedResetCmd ? '已复制命令' : '复制重置命令'}
+                        </button>
+                      </div>
+                      {fda.app_bundle_path && (
+                        <div className="truncate opacity-80">当前运行：{shortenHome(fda.app_bundle_path, homeDir)}</div>
+                      )}
                     </div>
                   )}
                 </div>

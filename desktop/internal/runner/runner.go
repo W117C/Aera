@@ -46,6 +46,45 @@ type RunOptions struct {
 type Runner struct {
 	MoleRoot  string
 	BridgeDir string
+
+	activeMu    sync.Mutex
+	activePGIDs map[int]struct{}
+}
+
+func (r *Runner) trackPGID(pgid int) {
+	if pgid <= 0 {
+		return
+	}
+	r.activeMu.Lock()
+	if r.activePGIDs == nil {
+		r.activePGIDs = make(map[int]struct{})
+	}
+	r.activePGIDs[pgid] = struct{}{}
+	r.activeMu.Unlock()
+}
+
+func (r *Runner) untrackPGID(pgid int) {
+	if pgid <= 0 {
+		return
+	}
+	r.activeMu.Lock()
+	delete(r.activePGIDs, pgid)
+	r.activeMu.Unlock()
+}
+
+// KillAllImmediate sends SIGKILL immediately to every running bridge process group.
+// Called on app shutdown so Cmd+Q / close never hangs waiting on nested find/du subshells.
+func (r *Runner) KillAllImmediate() {
+	r.activeMu.Lock()
+	pgids := make([]int, 0, len(r.activePGIDs))
+	for pgid := range r.activePGIDs {
+		pgids = append(pgids, pgid)
+	}
+	r.activeMu.Unlock()
+
+	for _, pgid := range pgids {
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	}
 }
 
 // NewAuto discovers the Mole core root and desktop bridge directory across dev,
@@ -167,14 +206,22 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) error {
 	}
 
 	pgid := cmd.Process.Pid
+	r.trackPGID(pgid)
+	defer r.untrackPGID(pgid)
+
 	done := make(chan struct{})
 	go func() {
 		select {
 		case <-ctx.Done():
 			// Terminate the entire process group so nested find/du/subshells exit cleanly.
 			_ = syscall.Kill(-pgid, syscall.SIGTERM)
-			time.Sleep(300 * time.Millisecond)
-			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			timer := time.NewTimer(200 * time.Millisecond)
+			select {
+			case <-timer.C:
+				_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			case <-done:
+				timer.Stop()
+			}
 		case <-done:
 		}
 	}()
