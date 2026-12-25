@@ -118,6 +118,10 @@ export function OpenFullDiskAccessSettings() {
   return window['go']['main']['App']['OpenFullDiskAccessSettings']();
 }
 
+export function OpenLoginItemsSettings() {
+  return window['go']['main']['App']['OpenLoginItemsSettings']();
+}
+
 export function OpenPath(arg1) {
   return window['go']['main']['App']['OpenPath'](arg1);
 }
@@ -198,6 +202,10 @@ export function ScanSlimApps() {
   return window['go']['main']['App']['ScanSlimApps']();
 }
 
+export function ScanStartupItems() {
+  return window['go']['main']['App']['ScanStartupItems']();
+}
+
 export function SelectDirectory(arg1) {
   return window['go']['main']['App']['SelectDirectory'](arg1);
 }
@@ -210,12 +218,20 @@ export function TestWatchdogNow() {
   return window['go']['main']['App']['TestWatchdogNow']();
 }
 
+export function ToggleStartupItem(arg1, arg2) {
+  return window['go']['main']['App']['ToggleStartupItem'](arg1, arg2);
+}
+
 export function TrashAuditPaths(arg1, arg2) {
   return window['go']['main']['App']['TrashAuditPaths'](arg1, arg2);
 }
 
 export function TrashDiskPaths(arg1, arg2) {
   return window['go']['main']['App']['TrashDiskPaths'](arg1, arg2);
+}
+
+export function TrashZombieStartupItem(arg1) {
+  return window['go']['main']['App']['TrashZombieStartupItem'](arg1);
 }
 
 export function UninstallGlobalCLI(arg1) {

@@ -43,9 +43,73 @@ export const TopNav: React.FC<TopNavProps> = ({
 
   return (
     <header className="wails-drag relative z-30 flex h-14 shrink-0 items-center justify-between px-5">
-      {/* Left: traffic light clearance + subtle Aera brand */}
-      <div className="flex items-center gap-3 pl-[72px]">
-        <span className="aera-legible text-[13px] font-semibold tracking-tight">Aera</span>
+      {/* Left: traffic light clearance + Celestial Aera brand crest */}
+      <div className="flex items-center pl-[72px]">
+        <button
+          type="button"
+          onClick={() => onNavigate('home')}
+          title="Aera"
+          className="wails-nodrag group flex cursor-pointer items-center gap-2 rounded-full py-1 pl-1 pr-2.5 transition-colors hover:bg-[rgba(244,246,250,0.06)]"
+        >
+          <span
+            className="relative flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[7px] transition-transform duration-300 group-hover:scale-[1.04]"
+            style={{
+              background:
+                'radial-gradient(circle at 30% 22%, rgba(244, 246, 250, 0.18), rgba(19, 26, 43, 0.72) 78%)',
+              boxShadow:
+                'inset 0 0.5px 0 rgba(244, 246, 250, 0.34), 0 0 0 0.5px rgba(244, 246, 250, 0.16), 0 2px 8px rgba(4, 8, 18, 0.38)',
+            }}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              className="h-[16px] w-[16px] overflow-visible"
+              fill="none"
+              aria-hidden="true"
+            >
+              <defs>
+                <linearGradient id="aeraBrandMoon" x1="4" y1="4" x2="18" y2="20" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stopColor="#FFFFFF" />
+                  <stop offset="100%" stopColor="#B8CDEF" />
+                </linearGradient>
+                <linearGradient id="aeraBrandOrbit" x1="2" y1="18" x2="22" y2="6" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stopColor="#F4F6FA" stopOpacity="0.16" />
+                  <stop offset="55%" stopColor="#F4F6FA" stopOpacity="0.78" />
+                  <stop offset="100%" stopColor="#5FB89A" stopOpacity="0.88" />
+                </linearGradient>
+              </defs>
+              {/* Tilted celestial orbit */}
+              <ellipse
+                cx="12"
+                cy="12.2"
+                rx="9.4"
+                ry="3.9"
+                transform="rotate(-26 12 12.2)"
+                stroke="url(#aeraBrandOrbit)"
+                strokeWidth="1.15"
+                className="origin-center transition-transform duration-500 ease-out group-hover:rotate-[10deg]"
+              />
+              {/* Sculpted crescent moon */}
+              <path
+                d="M14.7 6.3a6.2 6.2 0 1 0 3 10.7 5 5 0 0 1-5.8-8.1 5 5 0 0 1 2.8-2.6Z"
+                fill="url(#aeraBrandMoon)"
+              />
+              {/* Gleaming 4-point star on upper orbit rim */}
+              <path
+                d="M17.8 5.2l.48 1.32 1.32.48-1.32.48-.48 1.32-.48-1.32-1.32-.48 1.32-.48.48-1.32Z"
+                fill="#F4F6FA"
+              />
+            </svg>
+          </span>
+          <span
+            className="bg-clip-text text-[13.5px] font-semibold tracking-[0.06em] text-transparent"
+            style={{
+              backgroundImage: 'linear-gradient(180deg, #FFFFFF 12%, #C9D8F0 100%)',
+              filter: 'drop-shadow(0 1px 4px rgba(6, 10, 22, 0.55))',
+            }}
+          >
+            Aera
+          </span>
+        </button>
       </div>
 
       {/* Center: 4-pill frosted switcher */}

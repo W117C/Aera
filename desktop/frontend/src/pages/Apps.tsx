@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
+  Activity,
   AlertTriangle,
   AppWindow,
   Check,
-  Cpu,
+  ExternalLink,
   FolderOpen,
+  Ghost,
   Lock,
   RefreshCw,
   Search,
@@ -16,13 +18,15 @@ import {
 import { services } from '../../wailsjs/go/models';
 import {
   ExecuteOptimizeTasks,
-  ExecuteSlimApps,
   ExecuteUninstall,
   InspectAppForUninstall,
   ListInstalledApps,
   ListOptimizeTasks,
+  OpenLoginItemsSettings,
   RefreshInstalledApps,
-  ScanSlimApps,
+  ScanStartupItems,
+  ToggleStartupItem,
+  TrashZombieStartupItem,
 } from '../../wailsjs/go/main/App';
 import { EventsOff, EventsOn } from '../../wailsjs/runtime/runtime';
 import { Dict, Lang } from '../i18n';
@@ -31,7 +35,7 @@ import { ActiveWeather } from '../utils/weather';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { MascotStage } from '../components/MascotStage';
 
-export type AppsSubTab = 'uninstall' | 'slim' | 'optimize';
+export type AppsSubTab = 'uninstall' | 'startup' | 'optimize';
 
 interface AppsPageProps {
   dict: Dict;
@@ -69,14 +73,12 @@ export const AppsPage: React.FC<AppsPageProps> = ({
   const [uninstallConfirm, setUninstallConfirm] = useState(false);
   const [uninstallBanner, setUninstallBanner] = useState<{ text: string; refs?: string[] } | null>(null);
 
-  // --- Sub-tab 2: App Slim State ---
-  const [slimResult, setSlimResult] = useState<services.SlimScanResult | null>(null);
-  const [slimScanning, setSlimScanning] = useState(false);
-  const [slimExecuting, setSlimExecuting] = useState(false);
-  const [slimProgressName, setSlimProgressName] = useState('');
-  const [slimSelected, setSlimSelected] = useState<Set<string>>(new Set());
-  const [slimConfirm, setSlimConfirm] = useState(false);
-  const [slimExecResult, setSlimExecResult] = useState<services.SlimExecuteResult | null>(null);
+  // --- Sub-tab 2: Background & Startup Governance State ---
+  const [startupResult, setStartupResult] = useState<services.StartupScanResult | null>(null);
+  const [startupLoading, setStartupLoading] = useState(false);
+  const [startupFilter, setStartupFilter] = useState<'all' | 'running' | 'zombie'>('all');
+  const [startupBusyId, setStartupBusyId] = useState<string | null>(null);
+  const [startupNotice, setStartupNotice] = useState<{ text: string; tone: 'ok' | 'warn' } | null>(null);
 
   // --- Sub-tab 3: Optimize State ---
   const [optScan, setOptScan] = useState<services.OptimizeScanResult | null>(null);
@@ -88,14 +90,10 @@ export const AppsPage: React.FC<AppsPageProps> = ({
   const [optExecResult, setOptExecResult] = useState<services.OptimizeExecuteResult | null>(null);
 
   useEffect(() => {
-    EventsOn('aera:slim:progress', (ev: { name?: string }) => {
-      if (ev?.name) setSlimProgressName(ev.name);
-    });
     EventsOn('aera:optimize:progress', (ev: { name?: string }) => {
       if (ev?.name) setOptProgressName(ev.name);
     });
     return () => {
-      EventsOff('aera:slim:progress');
       EventsOff('aera:optimize:progress');
     };
   }, []);
@@ -130,14 +128,29 @@ export const AppsPage: React.FC<AppsPageProps> = ({
     }
   };
 
+  const loadStartupItems = async () => {
+    setStartupLoading(true);
+    try {
+      const res = await ScanStartupItems();
+      setStartupResult(res);
+    } catch {
+      /* canceled */
+    } finally {
+      setStartupLoading(false);
+    }
+  };
+
   useEffect(() => {
     if (subTab === 'uninstall' && !appsLoaded && !appsLoading) {
       void loadInstalledApps();
     }
+    if (subTab === 'startup' && !startupResult && !startupLoading) {
+      void loadStartupItems();
+    }
     if (subTab === 'optimize' && !optScan && !optLoading) {
       void loadOptimizeTasks();
     }
-  }, [subTab, appsLoaded, appsLoading, optScan, optLoading]);
+  }, [subTab, appsLoaded, appsLoading, startupResult, startupLoading, optScan, optLoading]);
 
   const handleInspectApp = async (app: services.UninstallApp) => {
     setSelectedApp(app);
@@ -221,52 +234,45 @@ export const AppsPage: React.FC<AppsPageProps> = ({
     }
   };
 
-  // --- Slim handlers ---
-  const handleScanSlim = async () => {
-    setSlimScanning(true);
-    setSlimExecResult(null);
+  // --- Startup Governance handlers ---
+  const filteredStartupItems = useMemo(() => {
+    const items = startupResult?.items ?? [];
+    if (startupFilter === 'running') return items.filter((i) => i.running);
+    if (startupFilter === 'zombie') return items.filter((i) => i.is_zombie);
+    return items;
+  }, [startupResult, startupFilter]);
+
+  const handleToggleStartup = async (item: services.StartupItem, nextEnable: boolean) => {
+    setStartupBusyId(item.id);
+    setStartupNotice(null);
     try {
-      const res = await ScanSlimApps();
-      setSlimResult(res);
-      const next = new Set<string>();
-      for (const app of res?.apps ?? []) {
-        if (!app.running) next.add(app.path);
-      }
-      setSlimSelected(next);
-    } catch {
-      /* canceled */
+      const res = await ToggleStartupItem(item, nextEnable);
+      setStartupNotice({
+        text: `${item.display_name} · ${res.message}`,
+        tone: res.ok ? 'ok' : 'warn',
+      });
+      await loadStartupItems();
+    } catch (err) {
+      setStartupNotice({ text: String(err), tone: 'warn' });
     } finally {
-      setSlimScanning(false);
+      setStartupBusyId(null);
     }
   };
 
-  const slimStats = useMemo(() => {
-    let bytes = 0;
-    let count = 0;
-    for (const a of slimResult?.apps ?? []) {
-      if (slimSelected.has(a.path)) {
-        bytes += a.reclaimable_bytes;
-        count++;
-      }
-    }
-    return { bytes, count };
-  }, [slimResult, slimSelected]);
-
-  const handleExecuteSlim = async () => {
-    if (slimStats.count === 0) return;
-    setSlimConfirm(false);
-    setSlimExecuting(true);
-    setSlimProgressName('');
+  const handleTrashZombieStartup = async (item: services.StartupItem) => {
+    setStartupBusyId(item.id);
+    setStartupNotice(null);
     try {
-      const res = await ExecuteSlimApps(Array.from(slimSelected), false);
-      setSlimExecResult(res);
-      const refreshed = await ScanSlimApps();
-      setSlimResult(refreshed);
-      setSlimSelected(new Set());
-    } catch {
-      /* canceled */
+      const res = await TrashZombieStartupItem(item);
+      setStartupNotice({
+        text: `${item.display_name} · ${res.message}`,
+        tone: res.ok ? 'ok' : 'warn',
+      });
+      await loadStartupItems();
+    } catch (err) {
+      setStartupNotice({ text: String(err), tone: 'warn' });
     } finally {
-      setSlimExecuting(false);
+      setStartupBusyId(null);
     }
   };
 
@@ -335,7 +341,7 @@ export const AppsPage: React.FC<AppsPageProps> = ({
           {(
             [
               { id: 'uninstall', label: dict.subtabs.appsUninstall, icon: <Trash2 className="h-3.5 w-3.5" /> },
-              { id: 'slim', label: dict.subtabs.appsSlim, icon: <Cpu className="h-3.5 w-3.5" /> },
+              { id: 'startup', label: dict.subtabs.appsStartup, icon: <Activity className="h-3.5 w-3.5" /> },
               { id: 'optimize', label: dict.subtabs.appsOptimize, icon: <Wrench className="h-3.5 w-3.5" /> },
             ] as const
           ).map((t) => (
@@ -720,148 +726,273 @@ export const AppsPage: React.FC<AppsPageProps> = ({
         </div>
       )}
 
-      {/* ==================== TAB 2: APP SLIM ==================== */}
-      {subTab === 'slim' && (
+      {/* ==================== TAB 2: BACKGROUND & STARTUP GOVERNANCE ==================== */}
+      {subTab === 'startup' && (
         <div className="flex min-h-0 flex-1 flex-col gap-3">
-          <div className="aera-card flex flex-wrap items-center justify-between gap-4 rounded-3xl px-5 py-4">
-            <div className="min-w-0 flex-1">
-              <div className="text-sm font-semibold text-[#F4F6FA]">{dict.apps.slimTitle}</div>
-              <div className="mt-0.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
-                {dict.apps.slimSafetyHint}
-              </div>
+          <div className="aera-card flex flex-wrap items-center justify-between gap-3 rounded-3xl px-5 py-3.5">
+            <div className="flex flex-wrap items-center gap-3 tabular-nums">
+              <span className="text-sm font-semibold text-[#F4F6FA]">{dict.apps.startupTitle}</span>
+              {startupResult && (
+                <>
+                  <span
+                    className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+                    style={{ background: 'var(--status-ok-bg)', color: 'var(--status-ok)' }}
+                  >
+                    <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--status-ok)' }} />
+                    {dict.apps.startupRunningLabel} {startupResult.running_count}
+                  </span>
+                  {startupResult.total_memory_bytes > 0 && (
+                    <span
+                      className="rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+                      style={{
+                        background:
+                          startupResult.total_memory_bytes > 512 * 1024 * 1024
+                            ? 'var(--status-warn-bg)'
+                            : 'var(--bg-subtle)',
+                        color:
+                          startupResult.total_memory_bytes > 512 * 1024 * 1024
+                            ? 'var(--status-warn)'
+                            : 'var(--text-secondary)',
+                      }}
+                    >
+                      {dict.apps.startupMemoryLabel} {formatBytes(startupResult.total_memory_bytes)}
+                    </span>
+                  )}
+                  {startupResult.zombie_count > 0 && (
+                    <span
+                      className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                      style={{ background: 'var(--status-danger-bg)', color: 'var(--status-danger)' }}
+                    >
+                      {startupResult.zombie_count} {dict.apps.startupZombieBadge}
+                    </span>
+                  )}
+                </>
+              )}
             </div>
 
-            <div className="flex items-center gap-2.5">
-              {slimResult && slimResult.apps.length > 0 && !slimScanning && !slimExecuting && (
-                <button
-                  type="button"
-                  disabled={slimStats.count === 0}
-                  onClick={() => setSlimConfirm(true)}
-                  className="aera-btn-primary cursor-pointer rounded-full px-5 py-2 text-xs font-semibold tabular-nums transition hover:opacity-90 disabled:opacity-35"
-                >
-                  {dict.apps.slimBtn}（{formatBytes(slimStats.bytes)}）
-                </button>
-              )}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="aera-pill-bar inline-flex items-center gap-0.5 rounded-full p-0.5 text-[11px]">
+                {(
+                  [
+                    { id: 'all', label: dict.apps.startupFilterAll },
+                    { id: 'running', label: dict.apps.startupFilterRunning },
+                    ...(startupResult && startupResult.zombie_count > 0
+                      ? [{ id: 'zombie', label: dict.apps.startupFilterZombie }]
+                      : []),
+                  ] as Array<{ id: 'all' | 'running' | 'zombie'; label: string }>
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setStartupFilter(f.id)}
+                    className="cursor-pointer rounded-full px-3 py-1 font-medium transition-colors"
+                    style={{
+                      background: startupFilter === f.id ? 'rgba(244, 246, 250, 0.14)' : 'transparent',
+                      color: startupFilter === f.id ? 'var(--text-primary)' : 'var(--text-secondary)',
+                    }}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+
               <button
                 type="button"
-                disabled={slimScanning || slimExecuting}
-                onClick={() => void handleScanSlim()}
-                className={`${slimResult?.apps.length ? 'aera-btn-secondary' : 'aera-btn-primary'} flex cursor-pointer items-center gap-1.5 rounded-full px-5 py-2 text-xs font-semibold transition hover:opacity-90 disabled:opacity-45`}
+                onClick={() => void OpenLoginItemsSettings()}
+                className="aera-btn-secondary flex cursor-pointer items-center gap-1 rounded-full px-3 py-1.5 text-[11.5px] font-medium transition hover:bg-[var(--bg-hover)]"
               >
-                <RefreshCw className={`h-3.5 w-3.5 ${slimScanning ? 'animate-spin' : ''}`} />
-                {dict.apps.slimScan}
+                <ExternalLink className="h-3 w-3" />
+                {dict.apps.startupSystemSettings}
+              </button>
+
+              <button
+                type="button"
+                disabled={startupLoading}
+                onClick={() => void loadStartupItems()}
+                className="aera-btn-secondary flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[11.5px] font-medium transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${startupLoading ? 'animate-spin' : ''}`} />
+                {dict.apps.startupRefresh}
               </button>
             </div>
           </div>
 
-          {slimExecResult && !slimExecuting && (
-            <div className="aera-card flex flex-wrap items-center gap-3 rounded-2xl px-4 py-2.5 text-xs tabular-nums">
-              <span className="h-2 w-2 rounded-full" style={{ background: 'var(--status-ok)' }} />
-              <span className="font-semibold" style={{ color: 'var(--status-ok)' }}>
-                {dict.apps.slimDone} · {slimExecResult.slimmed_count} · {formatBytes(slimExecResult.freed_bytes)}
+          {startupNotice && (
+            <div className="aera-card flex items-center gap-2.5 rounded-2xl px-4 py-2 text-xs">
+              <span
+                className="h-2 w-2 shrink-0 rounded-full"
+                style={{ background: startupNotice.tone === 'ok' ? 'var(--status-ok)' : 'var(--status-warn)' }}
+              />
+              <span
+                className="font-medium"
+                style={{ color: startupNotice.tone === 'ok' ? 'var(--status-ok)' : 'var(--status-warn)' }}
+              >
+                {startupNotice.text}
               </span>
-              {slimExecResult.failed && slimExecResult.failed.length > 0 && (
-                <span style={{ color: 'var(--status-warn)' }}>
-                  {slimExecResult.failed.map((f) => `${f.name}: ${f.reason}`).join(' · ')}
-                </span>
-              )}
             </div>
           )}
 
-          {slimScanning || slimExecuting ? (
+          {startupLoading && !startupResult ? (
             <div className="aera-card flex flex-1 flex-col items-center justify-center rounded-3xl p-8 text-center">
               <MascotStage state="scanning" weather={weather} healthScore={healthScore} medium />
-              <div className="mt-3 text-sm font-semibold text-[#F4F6FA]">
-                {slimExecuting ? dict.apps.slimRunning : dict.apps.slimScanning}
-              </div>
-              {slimProgressName && (
-                <div className="mt-1 text-xs" style={{ color: 'var(--text-secondary)' }}>
-                  {slimProgressName}
-                </div>
-              )}
+              <div className="mt-3 text-sm font-semibold text-[#F4F6FA]">{dict.apps.startupScanning}</div>
             </div>
-          ) : !slimResult ? (
-            <div className="aera-card flex flex-1 flex-col items-center justify-center gap-3 rounded-3xl p-8 text-center">
-              <MascotStage state="idle" weather={weather} healthScore={healthScore} compact />
-              <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                {dict.apps.slimSafetyHint}
-              </div>
-            </div>
-          ) : !slimResult.supported ? (
-            <div className="aera-card flex flex-1 items-center justify-center rounded-3xl p-8 text-xs" style={{ color: 'var(--status-warn)' }}>
-              {dict.apps.slimUnsupported}
-            </div>
-          ) : slimResult.apps.length === 0 ? (
+          ) : filteredStartupItems.length === 0 ? (
             <div className="aera-card flex flex-1 items-center justify-center rounded-3xl p-8 text-xs font-medium" style={{ color: 'var(--status-ok)' }}>
-              {dict.apps.slimEmpty}
+              {dict.apps.startupEmpty}
             </div>
           ) : (
-            <div className="aera-card aera-scroll min-h-0 flex-1 overflow-y-auto rounded-3xl divide-y" style={{ borderColor: 'var(--border-hairline)' }}>
-              {slimResult.apps.map((app) => (
-                <label
-                  key={app.path}
-                  className="group flex cursor-pointer items-center justify-between gap-3 px-4 py-3 text-xs hover:bg-[var(--bg-subtle)]"
-                  style={{ borderColor: 'var(--border-hairline)' }}
-                >
-                  <div className="flex min-w-0 flex-1 items-center gap-3">
-                    <input
-                      type="checkbox"
-                      checked={slimSelected.has(app.path)}
-                      onChange={() =>
-                        setSlimSelected((prev) => {
-                          const next = new Set(prev);
-                          if (next.has(app.path)) next.delete(app.path);
-                          else next.add(app.path);
-                          return next;
-                        })
-                      }
-                      className="h-3.5 w-3.5 shrink-0 cursor-pointer"
-                    />
-                    {app.icon_data_url ? (
-                      <img src={app.icon_data_url} alt="" className="h-7 w-7 shrink-0 rounded-lg object-contain" />
-                    ) : (
-                      <AppWindow className="h-5 w-5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <span className="truncate font-semibold text-[#F4F6FA]">{app.name}</span>
-                        {app.running && (
-                          <span
-                            className="rounded-full px-2 py-0.5 text-[10px] font-medium"
-                            style={{ background: 'var(--status-warn-bg)', color: 'var(--status-warn)' }}
-                          >
-                            {dict.apps.runningBadge}
-                          </span>
-                        )}
-                        {app.team_id && (
-                          <span className="font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                            Team {app.team_id}
-                          </span>
-                        )}
-                      </div>
-                      <div className="truncate font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                        {shortenHome(app.path, homeDir)}
+            <div
+              className="aera-card aera-scroll min-h-0 flex-1 overflow-y-auto rounded-3xl divide-y"
+              style={{ borderColor: 'var(--border-hairline)' }}
+            >
+              {filteredStartupItems.map((item) => {
+                const busy = startupBusyId === item.id;
+                const revealPath = item.plist_path || item.app_path || item.executable;
+                return (
+                  <div
+                    key={item.id}
+                    className="group flex items-center justify-between gap-4 px-4 py-3 text-xs transition-colors hover:bg-[var(--bg-subtle)]"
+                    style={{ borderColor: 'var(--border-hairline)' }}
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-3">
+                      {item.icon_data_url ? (
+                        <img
+                          src={item.icon_data_url}
+                          alt=""
+                          className="h-8 w-8 shrink-0 rounded-lg object-contain"
+                        />
+                      ) : (
+                        <div
+                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
+                          style={{
+                            background: item.is_zombie ? 'var(--status-danger-bg)' : 'var(--bg-subtle)',
+                            color: item.is_zombie ? 'var(--status-danger)' : 'var(--text-secondary)',
+                          }}
+                        >
+                          {item.is_zombie ? <Ghost className="h-4 w-4" /> : <Activity className="h-4 w-4" />}
+                        </div>
+                      )}
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="truncate font-semibold text-[#F4F6FA]">{item.display_name}</span>
+
+                          {item.is_zombie ? (
+                            <span
+                              className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                              style={{ background: 'var(--status-danger-bg)', color: 'var(--status-danger)' }}
+                            >
+                              {item.zombie_reason || dict.apps.startupZombieBadge}
+                            </span>
+                          ) : item.running ? (
+                            <span
+                              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium"
+                              style={{ background: 'var(--status-ok-bg)', color: 'var(--status-ok)' }}
+                            >
+                              <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--status-ok)' }} />
+                              {item.trigger_label}
+                            </span>
+                          ) : item.enabled ? (
+                            <span
+                              className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                              style={{ background: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
+                            >
+                              {item.trigger_label}
+                            </span>
+                          ) : (
+                            <span
+                              className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                              style={{ background: 'var(--bg-subtle)', color: 'var(--text-muted)' }}
+                            >
+                              {dict.apps.startupPausedBadge}
+                            </span>
+                          )}
+
+                          {item.requires_sudo && (
+                            <span
+                              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px]"
+                              style={{ background: 'var(--status-warn-bg)', color: 'var(--status-warn)' }}
+                            >
+                              <Lock className="h-2.5 w-2.5" />
+                              {dict.apps.startupSystemBadge}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="mt-0.5 truncate font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                          {item.plist_path ? shortenHome(item.plist_path, homeDir) : item.label}
+                        </div>
                       </div>
                     </div>
+
+                    <div className="flex shrink-0 items-center gap-3 tabular-nums">
+                      <div className="w-24 text-right">
+                        {item.running ? (
+                          <>
+                            <div
+                              className="text-xs font-semibold"
+                              style={{
+                                color:
+                                  item.memory_bytes > 150 * 1024 * 1024
+                                    ? 'var(--status-warn)'
+                                    : 'var(--text-primary)',
+                              }}
+                            >
+                              {formatBytes(item.memory_bytes)}
+                            </div>
+                            <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                              {item.cpu_percent >= 0.1 ? `${item.cpu_percent.toFixed(1)}% CPU` : `PID ${item.pid}`}
+                              {(item.process_count ?? 0) > 1 ? ` · ${item.process_count} 进程` : ''}
+                            </div>
+                          </>
+                        ) : (
+                          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                            —
+                          </span>
+                        )}
+                      </div>
+
+                      {revealPath && (
+                        <button
+                          type="button"
+                          onClick={() => onReveal(revealPath)}
+                          title={revealPath}
+                          className="cursor-pointer rounded p-1.5 opacity-45 transition hover:bg-[var(--bg-hover)] group-hover:opacity-100"
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
+                          <FolderOpen className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+
+                      {item.is_zombie && item.can_trash ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleTrashZombieStartup(item)}
+                          className="cursor-pointer rounded-full px-3 py-1 text-[11px] font-semibold transition hover:brightness-110 disabled:opacity-45"
+                          style={{ background: 'var(--status-danger-bg)', color: 'var(--status-danger)' }}
+                        >
+                          {busy ? '...' : dict.apps.startupTrashZombie}
+                        </button>
+                      ) : item.can_toggle ? (
+                        <input
+                          type="checkbox"
+                          {...({ switch: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+                          checked={item.enabled}
+                          disabled={busy}
+                          onChange={(e) => void handleToggleStartup(item, e.target.checked)}
+                          className="aera-switch shrink-0 disabled:opacity-45"
+                        />
+                      ) : (
+                        <span className="w-10 text-right text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                          {item.is_aera_self ? 'Aera' : ''}
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        onReveal(app.path);
-                      }}
-                      className="cursor-pointer rounded p-1 opacity-45 transition group-hover:opacity-100"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      <FolderOpen className="h-3.5 w-3.5" />
-                    </button>
-                    <span className="w-20 text-right font-semibold tabular-nums" style={{ color: 'var(--status-ok)' }}>
-                      -{formatBytes(app.reclaimable_bytes)}
-                    </span>
-                  </div>
-                </label>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -1021,18 +1152,6 @@ export const AppsPage: React.FC<AppsPageProps> = ({
         tone={deleteMode === 'permanent' ? 'danger' : 'warn'}
         onCancel={() => setUninstallConfirm(false)}
         onConfirm={() => void handleExecuteUninstall()}
-      />
-
-      <ConfirmDialog
-        open={slimConfirm}
-        title={dict.apps.slimConfirmTitle}
-        description={dict.apps.slimConfirmDesc}
-        statsLabel={`${slimStats.count} · -${formatBytes(slimStats.bytes)}`}
-        cancelLabel={dict.clean.confirmCancel}
-        confirmLabel={dict.apps.slimBtn}
-        tone="warn"
-        onCancel={() => setSlimConfirm(false)}
-        onConfirm={() => void handleExecuteSlim()}
       />
 
       <ConfirmDialog

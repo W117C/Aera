@@ -1410,6 +1410,126 @@ export namespace services {
 		    return a;
 		}
 	}
+	export class StartupActionResult {
+	    ok: boolean;
+	    label: string;
+	    enabled: boolean;
+	    message: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new StartupActionResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.label = source["label"];
+	        this.enabled = source["enabled"];
+	        this.message = source["message"];
+	    }
+	}
+	export class StartupItem {
+	    id: string;
+	    label: string;
+	    display_name: string;
+	    app_name: string;
+	    app_path?: string;
+	    icon_data_url?: string;
+	    scope: string;
+	    plist_path?: string;
+	    executable?: string;
+	    command_line?: string;
+	    trigger: string;
+	    trigger_label: string;
+	    start_interval?: number;
+	    enabled: boolean;
+	    running: boolean;
+	    pid?: number;
+	    process_count?: number;
+	    memory_bytes: number;
+	    cpu_percent: number;
+	    is_zombie: boolean;
+	    zombie_reason?: string;
+	    requires_sudo: boolean;
+	    can_toggle: boolean;
+	    can_trash: boolean;
+	    is_aera_self?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new StartupItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.label = source["label"];
+	        this.display_name = source["display_name"];
+	        this.app_name = source["app_name"];
+	        this.app_path = source["app_path"];
+	        this.icon_data_url = source["icon_data_url"];
+	        this.scope = source["scope"];
+	        this.plist_path = source["plist_path"];
+	        this.executable = source["executable"];
+	        this.command_line = source["command_line"];
+	        this.trigger = source["trigger"];
+	        this.trigger_label = source["trigger_label"];
+	        this.start_interval = source["start_interval"];
+	        this.enabled = source["enabled"];
+	        this.running = source["running"];
+	        this.pid = source["pid"];
+	        this.process_count = source["process_count"];
+	        this.memory_bytes = source["memory_bytes"];
+	        this.cpu_percent = source["cpu_percent"];
+	        this.is_zombie = source["is_zombie"];
+	        this.zombie_reason = source["zombie_reason"];
+	        this.requires_sudo = source["requires_sudo"];
+	        this.can_toggle = source["can_toggle"];
+	        this.can_trash = source["can_trash"];
+	        this.is_aera_self = source["is_aera_self"];
+	    }
+	}
+	export class StartupScanResult {
+	    items: StartupItem[];
+	    total_count: number;
+	    running_count: number;
+	    enabled_count: number;
+	    zombie_count: number;
+	    total_memory_bytes: number;
+	    duration_ms: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new StartupScanResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.items = this.convertValues(source["items"], StartupItem);
+	        this.total_count = source["total_count"];
+	        this.running_count = source["running_count"];
+	        this.enabled_count = source["enabled_count"];
+	        this.zombie_count = source["zombie_count"];
+	        this.total_memory_bytes = source["total_memory_bytes"];
+	        this.duration_ms = source["duration_ms"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	
 	export class UninstallApp {
 	    name: string;

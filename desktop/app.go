@@ -39,6 +39,7 @@ type App struct {
 	analyze   *services.AnalyzeService
 	clean     *services.CleanService
 	uninstall *services.UninstallService
+	startupSvc *services.StartupService
 	slim      *services.SlimService
 	optimize  *services.OptimizeService
 	auditSvc  *services.AuditService
@@ -63,6 +64,7 @@ func NewApp() *App {
 	an := services.NewAnalyzeService(hub)
 	cl := services.NewCleanService(hub, r)
 	un := services.NewUninstallService(hub, r)
+	su := services.NewStartupService(hub)
 	sl := services.NewSlimService(hub, r)
 	op := services.NewOptimizeService(hub, r)
 	au := services.NewAuditService(hub)
@@ -78,6 +80,7 @@ func NewApp() *App {
 		analyze:   an,
 		clean:     cl,
 		uninstall: un,
+		startupSvc: su,
 		slim:      sl,
 		optimize:  op,
 		auditSvc:  au,
@@ -297,6 +300,22 @@ func (a *App) InspectAppForUninstall(appPath, bundleID, appName string) (service
 
 func (a *App) ExecuteUninstall(req services.UninstallExecuteRequest) (services.UninstallExecuteResult, error) {
 	return a.uninstall.Execute(a.ctx, req)
+}
+
+func (a *App) ScanStartupItems() (services.StartupScanResult, error) {
+	return a.startupSvc.Scan(a.ctx)
+}
+
+func (a *App) ToggleStartupItem(item services.StartupItem, enable bool) (services.StartupActionResult, error) {
+	return a.startupSvc.Toggle(a.ctx, item, enable)
+}
+
+func (a *App) TrashZombieStartupItem(item services.StartupItem) (services.StartupActionResult, error) {
+	return a.startupSvc.TrashZombie(a.ctx, item)
+}
+
+func (a *App) OpenLoginItemsSettings() error {
+	return a.startupSvc.OpenLoginItemsSettings()
 }
 
 func (a *App) ScanSlimApps() (services.SlimScanResult, error) {

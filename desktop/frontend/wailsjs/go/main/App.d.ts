@@ -68,6 +68,8 @@ export function LoadWhitelistConfig():Promise<services.WhitelistConfig>;
 
 export function OpenFullDiskAccessSettings():Promise<void>;
 
+export function OpenLoginItemsSettings():Promise<void>;
+
 export function OpenPath(arg1:string):Promise<void>;
 
 export function OpenTrash():Promise<void>;
@@ -108,15 +110,21 @@ export function ScanDiskOverview():Promise<analyzecore.ScanOutput>;
 
 export function ScanSlimApps():Promise<services.SlimScanResult>;
 
+export function ScanStartupItems():Promise<services.StartupScanResult>;
+
 export function SelectDirectory(arg1:string):Promise<string>;
 
 export function SetStatusMode(arg1:string):Promise<void>;
 
 export function TestWatchdogNow():Promise<string>;
 
+export function ToggleStartupItem(arg1:services.StartupItem,arg2:boolean):Promise<services.StartupActionResult>;
+
 export function TrashAuditPaths(arg1:Array<string>,arg2:Record<string, number>):Promise<analyzecore.TrashResult>;
 
 export function TrashDiskPaths(arg1:Array<string>,arg2:Record<string, number>):Promise<analyzecore.TrashResult>;
+
+export function TrashZombieStartupItem(arg1:services.StartupItem):Promise<services.StartupActionResult>;
 
 export function UninstallGlobalCLI(arg1:audit.GlobalCLITool):Promise<string>;
 
