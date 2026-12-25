@@ -20,13 +20,29 @@ echo "==> Building production Aera.app (darwin/${ARCH})..."
 (cd "$DESKTOP_DIR/frontend" && pnpm build)
 (cd "$DESKTOP_DIR" && wails build)
 
+echo "==> Generating complete multi-resolution macOS iconfile.icns (16px..1024px)..."
+if [ -f "$DESKTOP_DIR/build/appicon.png" ] && command -v iconutil >/dev/null 2>&1; then
+    ICONSET_DIR="$(mktemp -d)/Aera.iconset"
+    mkdir -p "$ICONSET_DIR"
+    for spec in "16:icon_16x16.png" "32:icon_16x16@2x.png" "32:icon_32x32.png" "64:icon_32x32@2x.png" \
+                "128:icon_128x128.png" "256:icon_128x128@2x.png" "256:icon_256x256.png" \
+                "512:icon_256x256@2x.png" "512:icon_512x512.png" "1024:icon_512x512@2x.png"; do
+        px="${spec%%:*}"
+        fn="${spec#*:}"
+        sips -z "$px" "$px" "$DESKTOP_DIR/build/appicon.png" --out "$ICONSET_DIR/$fn" >/dev/null
+    done
+    iconutil -c icns "$ICONSET_DIR" -o "$APP_BUNDLE/Contents/Resources/iconfile.icns"
+    rm -rf "$(dirname "$ICONSET_DIR")"
+fi
+
 echo "==> Building lightweight aera-core engine (launchd zero-resident watchdog)..."
 (cd "$DESKTOP_DIR" && go build -ldflags="-s -w" -o "$APP_BUNDLE/Contents/MacOS/aera-core" ./cmd/aera-core)
 
 echo "==> Building standalone ultra-light AeraMenu.app (WebView-free Cocoa menu bar helper)..."
 rm -rf "$HELPER_APP"
-mkdir -p "$HELPER_APP/Contents/MacOS"
+mkdir -p "$HELPER_APP/Contents/MacOS" "$HELPER_APP/Contents/Resources"
 (cd "$DESKTOP_DIR" && go build -ldflags="-s -w" -o "$HELPER_APP/Contents/MacOS/aera-menubar" ./cmd/aera-menubar)
+cp "$APP_BUNDLE/Contents/Resources/iconfile.icns" "$HELPER_APP/Contents/Resources/iconfile.icns" 2>/dev/null || true
 
 cat > "$HELPER_APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -37,6 +53,8 @@ cat > "$HELPER_APP/Contents/Info.plist" <<EOF
 	<string>zh_CN</string>
 	<key>CFBundleExecutable</key>
 	<string>aera-menubar</string>
+	<key>CFBundleIconFile</key>
+	<string>iconfile.icns</string>
 	<key>CFBundleIdentifier</key>
 	<string>io.aera.menubar</string>
 	<key>CFBundleInfoDictionaryVersion</key>
@@ -58,6 +76,10 @@ cat > "$HELPER_APP/Contents/Info.plist" <<EOF
 </dict>
 </plist>
 EOF
+
+echo "==> Validating Info.plist XML syntax..."
+plutil -lint "$APP_BUNDLE/Contents/Info.plist"
+plutil -lint "$HELPER_APP/Contents/Info.plist"
 
 echo "==> Bundling Mole core & Aera bridges into Aera.app..."
 "$SCRIPT_DIR/bundle_resources.sh" "$APP_BUNDLE"
