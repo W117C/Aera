@@ -614,6 +614,7 @@ export namespace macos {
 	export class FDAStatus {
 	    granted: boolean;
 	    checked_paths: string[];
+	    granted_paths?: string[];
 	    denied_paths: string[];
 	    settings_url: string;
 	    app_bundle_path?: string;
@@ -626,6 +627,7 @@ export namespace macos {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.granted = source["granted"];
 	        this.checked_paths = source["checked_paths"];
+	        this.granted_paths = source["granted_paths"];
 	        this.denied_paths = source["denied_paths"];
 	        this.settings_url = source["settings_url"];
 	        this.app_bundle_path = source["app_bundle_path"];

@@ -358,6 +358,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   <div className="mt-1 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
                     {dict.settings.permissionsDesc}
                   </div>
+                  {fda && !fda.granted && (
+                    <div className="mt-1 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                      若列表中已开但仍未授，请先点「−」删旧条目再点「+」重选当前应用并重启
+                      {fda.app_bundle_path ? `（${shortenHome(fda.app_bundle_path, homeDir)}）` : ''}
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex shrink-0 items-center gap-2">

@@ -11,10 +11,10 @@ package main
 import "C"
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -42,55 +42,59 @@ type popoverProcDTO struct {
 	CPUNum float64 `json:"cpu_num"`
 }
 
-type detailRowDTO struct {
+type sensorRowDTO struct {
 	Key   string `json:"key"`
 	Value string `json:"value"`
 	Copy  string `json:"copy,omitempty"`
 }
 
+type sensorSectionDTO struct {
+	Title string         `json:"title"`
+	Rows  []sensorRowDTO `json:"rows"`
+}
+
 type popoverSnapshotDTO struct {
-	HealthScore     int                       `json:"health_score"`
-	HealthLabel     string                    `json:"health_label"`
-	HWSummary       string                    `json:"hw_summary"`
-	CPUTag          string                    `json:"cpu_tag"`
-	CPUPct          string                    `json:"cpu_pct"`
-	CPUFooter       string                    `json:"cpu_footer"`
-	PCoreCount      int                       `json:"p_core_count"`
-	PerCore         []float64                 `json:"per_core"`
-	GPUTag          string                    `json:"gpu_tag"`
-	GPUPct          string                    `json:"gpu_pct"`
-	GPUFooter       string                    `json:"gpu_footer"`
-	GPUHistory      []float64                 `json:"gpu_history"`
-	MemTag          string                    `json:"mem_tag"`
-	MemPressure     string                    `json:"mem_pressure"`
-	MemPct          string                    `json:"mem_pct"`
-	MemFooter       string                    `json:"mem_footer"`
-	MemHistory      []float64                 `json:"mem_history"`
-	DiskTotal       string                    `json:"disk_total"`
-	DiskFree        string                    `json:"disk_free"`
-	DiskRatio       float64                   `json:"disk_ratio"`
-	DiskFooter      string                    `json:"disk_footer"`
-	NetTag          string                    `json:"net_tag"`
-	NetDown         string                    `json:"net_down"`
-	NetFooter       string                    `json:"net_footer"`
-	NetHistory      []float64                 `json:"net_history"`
-	FanTag          string                    `json:"fan_tag"`
-	FanRPM          string                    `json:"fan_rpm"`
-	FanRatio        float64                   `json:"fan_ratio"`
-	FanFooter       string                    `json:"fan_footer"`
-	BatTitle        string                    `json:"bat_title"`
-	BatHealth       string                    `json:"bat_health"`
-	BatBig          string                    `json:"bat_big"`
-	BatStatus       string                    `json:"bat_status"`
-	BatRatio        float64                   `json:"bat_ratio"`
-	BTLabel         string                    `json:"bt_label"`
-	BTRatio         float64                   `json:"bt_ratio"`
-	ProcSortLabel   string                    `json:"proc_sort_label"`
-	Procs           []popoverProcDTO          `json:"procs"`
-	StatCleaned     string                    `json:"stat_cleaned"`
-	StatUninstalled string                    `json:"stat_uninstalled"`
-	StatOptimized   string                    `json:"stat_optimized"`
-	Details         map[string][]detailRowDTO `json:"details"`
+	HealthScore int    `json:"health_score"`
+	HealthLabel string `json:"health_label"`
+	HWSummary   string `json:"hw_summary"`
+
+	// Band 1: Compute (CPU + GPU)
+	CPUTag     string    `json:"cpu_tag"`
+	CPUPct     string    `json:"cpu_pct"`
+	CPUFooter  string    `json:"cpu_footer"`
+	PCoreCount int       `json:"p_core_count"`
+	PerCore    []float64 `json:"per_core"`
+	GPUTag     string    `json:"gpu_tag"`
+	GPUPct     string    `json:"gpu_pct"`
+	GPUFooter  string    `json:"gpu_footer"`
+	GPUHistory []float64 `json:"gpu_history"`
+
+	// Band 2: Memory & Storage dual track
+	MemPct       string  `json:"mem_pct"`
+	MemSub       string  `json:"mem_sub"`
+	MemTag       string  `json:"mem_tag"`
+	MemPressure  string  `json:"mem_pressure"`
+	MemRatio     float64 `json:"mem_ratio"`
+	DiskFree     string  `json:"disk_free"`
+	DiskMeta     string  `json:"disk_meta"`
+	DiskRatio    float64 `json:"disk_ratio"`
+	DiskIOFooter string  `json:"disk_io_footer"`
+
+	// Band 3: 3-Pod Strip (Net / Thermal / Power)
+	NetPrimary   string  `json:"net_primary"`
+	NetSub       string  `json:"net_sub"`
+	FanPrimary   string  `json:"fan_primary"`
+	FanSub       string  `json:"fan_sub"`
+	BatPrimary   string  `json:"bat_primary"`
+	BatSub       string  `json:"bat_sub"`
+	BatRatio     float64 `json:"bat_ratio"`
+
+	// Tab 2: Full structured sensor sheet
+	SensorSections []sensorSectionDTO `json:"sensor_sections"`
+
+	// Tab 3: Processes (Top 10)
+	ProcSortLabel string           `json:"proc_sort_label"`
+	Procs         []popoverProcDTO `json:"procs"`
 }
 
 type menuState struct {
@@ -102,8 +106,6 @@ type menuState struct {
 	popoverOpen bool
 	procSort    string // "memory" | "cpu"
 	gpuHist     []float64
-	memHist     []float64
-	netHist     []float64
 	caffCmd     *exec.Cmd
 	wakeCh      chan struct{}
 }
@@ -143,6 +145,8 @@ func goOnAction(actionC *C.char) {
 		_ = macos.LaunchMainApp("home")
 	case "open_clean":
 		_ = macos.LaunchMainApp("clean")
+	case "open_space":
+		_ = macos.LaunchMainApp("space")
 	case "toggle_proc_sort":
 		state.mu.Lock()
 		if state.procSort == "memory" {
@@ -248,7 +252,6 @@ func runAdaptiveTelemetryLoop() {
 		state.mu.Unlock()
 
 		if !open && !showMetrics {
-			// True 0.0% CPU idle wait until user clicks the crescent icon or toggles showMetrics!
 			<-state.wakeCh
 			continue
 		}
@@ -269,8 +272,6 @@ func runAdaptiveTelemetryLoop() {
 }
 
 func collectAndPush(popoverOpen, showMetrics bool, sortBy string) {
-	// Reuse a single warm statuscore.Collector so CPU, Disk Read/Write, and Network Rx/Tx
-	// compute real-time deltas every 1.0s instead of resetting to 0 on every tick!
 	state.mu.Lock()
 	col := state.collector
 	needFull := state.lastFullAt.IsZero() || time.Since(state.lastFullAt) >= 20*time.Second
@@ -311,7 +312,6 @@ func collectAndPush(popoverOpen, showMetrics bool, sortBy string) {
 		return
 	}
 
-	// Only touch native SMC / IOReport / NVMe / CoreWLAN / NetGeo when popover is open!
 	hw := hwdetail.Default().Collect(true)
 	dto := buildPopoverDTO(snap, hw, sortBy)
 	raw, err := json.Marshal(dto)
@@ -331,16 +331,10 @@ func buildPopoverDTO(snap statuscore.MetricsSnapshot, hw hwdetail.HardwareDetail
 
 	state.mu.Lock()
 	state.gpuHist = append(state.gpuHist, gpuPct)
-	if len(state.gpuHist) > 36 {
-		state.gpuHist = state.gpuHist[len(state.gpuHist)-36:]
+	if len(state.gpuHist) > 32 {
+		state.gpuHist = state.gpuHist[len(state.gpuHist)-32:]
 	}
 	gpuHistCopy := append([]float64(nil), state.gpuHist...)
-
-	state.memHist = append(state.memHist, snap.Memory.UsedPercent)
-	if len(state.memHist) > 36 {
-		state.memHist = state.memHist[len(state.memHist)-36:]
-	}
-	memHistCopy := append([]float64(nil), state.memHist...)
 	state.mu.Unlock()
 
 	var primaryNet *statuscore.NetworkStatus
@@ -362,24 +356,11 @@ func buildPopoverDTO(snap statuscore.MetricsSnapshot, hw hwdetail.HardwareDetail
 		primaryNet = &snap.Network[0]
 	}
 
-	rxRate := 0.0
-	txRate := 0.0
-	netName := "Wi-Fi"
+	rxRate, txRate := 0.0, 0.0
 	if primaryNet != nil {
 		rxRate = primaryNet.RxRateMBs
 		txRate = primaryNet.TxRateMBs
-		if primaryNet.Name != "en0" && primaryNet.Name != "" && !hw.WiFiConnected {
-			netName = primaryNet.Name
-		}
 	}
-
-	state.mu.Lock()
-	state.netHist = append(state.netHist, rxRate)
-	if len(state.netHist) > 36 {
-		state.netHist = state.netHist[len(state.netHist)-36:]
-	}
-	netHistCopy := append([]float64(nil), state.netHist...)
-	state.mu.Unlock()
 
 	var rootDisk *statuscore.DiskStatus
 	for i := range snap.Disks {
@@ -393,7 +374,7 @@ func buildPopoverDTO(snap statuscore.MetricsSnapshot, hw hwdetail.HardwareDetail
 	}
 
 	diskFree := "—"
-	diskTotal := ""
+	diskTotalRounded := ""
 	diskRatio := 0.0
 	if rootDisk != nil && rootDisk.Total > 0 {
 		freeBytes := uint64(0)
@@ -401,25 +382,26 @@ func buildPopoverDTO(snap statuscore.MetricsSnapshot, hw hwdetail.HardwareDetail
 			freeBytes = rootDisk.Total - rootDisk.Used
 		}
 		diskFree = formatDecimalBytes(freeBytes)
-		diskTotal = formatDecimalBytes(rootDisk.Total)
+		diskTotalRounded = formatWholeGB(rootDisk.Total)
 		diskRatio = rootDisk.UsedPercent / 100.0
 	}
 
-	hLabel := "很好"
+	// Health label (Aera poetic calm tone)
+	hLabel := "星轨平稳"
 	if snap.HealthScore < 60 {
-		hLabel = "告急"
+		hLabel = "需要关注"
 	} else if snap.HealthScore < 80 {
-		hLabel = "注意"
+		hLabel = "负载偏高"
 	}
 
 	chipShort := strings.TrimPrefix(snap.Hardware.CPUModel, "Apple ")
 	if chipShort == "" {
 		chipShort = "Mac"
 	}
-	hwSummary := fmt.Sprintf("%s  ·  %s  ·  %s  ·  已运行 %s",
+	hwSummary := fmt.Sprintf("%s · %s · %s · 运行 %s",
 		chipShort, formatRAMBytes(snap.Memory.Total), snap.Hardware.OSVersion, snap.Uptime)
 
-	// CPU
+	// Compute band
 	cpuTemp := hw.CPUTempC
 	if cpuTemp <= 0 {
 		cpuTemp = snap.Thermal.CPUTemp
@@ -434,10 +416,9 @@ func buildPopoverDTO(snap statuscore.MetricsSnapshot, hw hwdetail.HardwareDetail
 	}
 	cpuFooter := fmt.Sprintf("%d 核 · 负载 %.2f", snap.CPU.LogicalCPU, snap.CPU.Load1)
 	if hw.PCoreFreqGHz > 0 {
-		cpuFooter = fmt.Sprintf("%.2f GHz · %d 核", hw.PCoreFreqGHz, snap.CPU.LogicalCPU)
+		cpuFooter = fmt.Sprintf("P %.2f GHz · %d 核", hw.PCoreFreqGHz, snap.CPU.LogicalCPU)
 	}
 
-	// GPU
 	gpuTemp := hw.GPUTempC
 	if gpuTemp <= 0 {
 		gpuTemp = snap.Thermal.GPUTemp
@@ -446,15 +427,12 @@ func buildPopoverDTO(snap statuscore.MetricsSnapshot, hw hwdetail.HardwareDetail
 	if gpuTemp > 0 {
 		gpuTag = fmt.Sprintf("%.0f°C", gpuTemp)
 	}
-	gpuLoadLbl := "低负载"
-	if gpuPct >= 70 {
-		gpuLoadLbl = "高负载"
-	} else if gpuPct >= 30 {
-		gpuLoadLbl = "中负载"
+	gpuFooter := fmt.Sprintf("%.2f W", hw.GPUPowerW)
+	if hw.GPUFreqMHz > 0 {
+		gpuFooter = fmt.Sprintf("%.2f W · %.0f MHz", hw.GPUPowerW, hw.GPUFreqMHz)
 	}
-	gpuFooter := fmt.Sprintf("%s · %.2f W", gpuLoadLbl, hw.GPUPowerW)
 
-	// Memory
+	// Memory & Storage band
 	memTag := "压力正常"
 	if snap.Memory.Pressure == "critical" {
 		memTag = "压力告急"
@@ -462,50 +440,39 @@ func buildPopoverDTO(snap statuscore.MetricsSnapshot, hw hwdetail.HardwareDetail
 		memTag = "压力偏高"
 	}
 
-	// Disk footer
-	diskFooter := fmt.Sprintf("读 %s · 写 %s", formatRate(snap.DiskIO.ReadRate), formatRate(snap.DiskIO.WriteRate))
-	if hw.NVMeAvailable && snap.DiskIO.ReadRate < 0.05 && snap.DiskIO.WriteRate < 0.05 {
-		diskFooter = fmt.Sprintf("健康 %d%% · 写入 %.0f TB", hw.NVMeHealthPct, hw.NVMeWrittenTB)
+	diskMeta := "共 " + diskTotalRounded
+	if hw.NVMeAvailable {
+		diskMeta = fmt.Sprintf("共 %s · 健康 %d%%", diskTotalRounded, hw.NVMeHealthPct)
 	}
+	diskIOFooter := fmt.Sprintf("读 %s · 写 %s · 废纸篓 %s",
+		formatRate(snap.DiskIO.ReadRate), formatRate(snap.DiskIO.WriteRate), formatDecimalBytes(snap.TrashSize))
 
-	// Network footer
-	netFooter := fmt.Sprintf("上传 %s", formatRate(txRate))
+	// 3-Pod Strip
+	netPrimary := "↓ " + formatRate(rxRate)
+	netSub := "↑ " + formatRate(txRate)
 	if hw.WiFiConnected {
-		netFooter = fmt.Sprintf("上传 %s · %d dBm", formatRate(txRate), hw.WiFiRSSI)
+		phy := hw.WiFiPHYMode
+		if phy == "" {
+			phy = "Wi-Fi"
+		}
+		netSub = fmt.Sprintf("%s · %d dBm", phy, hw.WiFiRSSI)
 	}
 
-	// Fans & Thermals (Read-only)
-	fanTag := "系统自动"
-	fanRPM := "0 RPM"
-	fanRatio := 0.0
 	storageTemp := hw.StorageTempC
 	if storageTemp <= 0 {
 		storageTemp = hw.NVMeTempC
 	}
-	fanFooter := "由系统自动调节"
-	if storageTemp > 0 || hw.WiFiTempC > 0 {
-		parts := []string{}
-		if storageTemp > 0 {
-			parts = append(parts, fmt.Sprintf("存储 %.0f°C", storageTemp))
-		}
-		if hw.WiFiTempC > 0 {
-			parts = append(parts, fmt.Sprintf("Wi-Fi %.0f°C", hw.WiFiTempC))
-		}
-		fanFooter = strings.Join(parts, " · ")
-	}
+	fanPrimary := "0 RPM"
 	if len(hw.Fans) > 0 {
-		f := hw.Fans[0]
-		fanRPM = fmt.Sprintf("%.0f RPM", f.RPM)
-		fanTag = fmt.Sprintf("转速 %.0f%%", f.SpeedPct)
-		fanRatio = f.SpeedPct / 100.0
+		fanPrimary = fmt.Sprintf("%.0f RPM", hw.Fans[0].RPM)
+	}
+	fanSub := "被动静默"
+	if storageTemp > 0 && hw.WiFiTempC > 0 {
+		fanSub = fmt.Sprintf("存 %.0f° · 网 %.0f°", storageTemp, hw.WiFiTempC)
+	} else if storageTemp > 0 {
+		fanSub = fmt.Sprintf("存储 %.0f°C", storageTemp)
 	}
 
-	// Battery & Power
-	batTitle := "电源与散热"
-	batHealth := ""
-	batBig := "桌面供电"
-	batStatus := ""
-	batRatio := 1.0
 	sysW := hw.SystemPowerW
 	if sysW <= 0 {
 		sysW = snap.Thermal.SystemPower
@@ -518,158 +485,96 @@ func buildPopoverDTO(snap statuscore.MetricsSnapshot, hw hwdetail.HardwareDetail
 	if ratedW <= 0 && snap.Thermal.AdapterPower > 0 {
 		ratedW = int(snap.Thermal.AdapterPower)
 	}
+
+	batPrimary := "交流电"
+	batSub := fmt.Sprintf("整机 %.1fW", sysW)
+	batRatio := 1.0
 	if len(snap.Batteries) > 0 {
 		b := snap.Batteries[0]
-		cycles := b.CycleCount
-		if cycles <= 0 {
-			cycles = hw.BatteryCycleCount
-		}
-		batTitle = fmt.Sprintf("电池 · 循环 %d 次", cycles)
-		capPct := b.Capacity
-		if capPct <= 0 {
-			capPct = int(hw.BatteryHealthPct)
-		}
-		if capPct > 0 {
-			batHealth = fmt.Sprintf("健康 %d%%", capPct)
-		}
-		if ratedW > 0 {
-			batBig = fmt.Sprintf("%.0f%%  ⚡%dW", b.Percent, ratedW)
-		} else if sysW > 0 {
-			batBig = fmt.Sprintf("%.0f%%  ⚡%.1fW", b.Percent, sysW)
-		} else {
-			batBig = fmt.Sprintf("%.0f%%", b.Percent)
-		}
-		st := "电池供电"
-		if hw.ExternalConnected && !hw.IsCharging && !hw.FullyCharged {
-			st = "已接电，未充电"
-		} else {
-			lowSt := strings.ToLower(b.Status)
-			if strings.Contains(lowSt, "charg") && !strings.Contains(lowSt, "discharg") {
-				st = "充电中"
-			} else if strings.Contains(lowSt, "full") {
-				st = "已充满"
-			}
-		}
+		batPrimary = fmt.Sprintf("%.0f%%", b.Percent)
 		if sysW > 0 {
-			st += fmt.Sprintf(" · 整机 %.1fW", sysW)
+			batSub = fmt.Sprintf("%.1fW · 健%d%%", sysW, b.Capacity)
+		} else if b.Capacity > 0 {
+			batSub = fmt.Sprintf("健康 %d%%", b.Capacity)
 		}
-		if batTemp > 0 {
-			st += fmt.Sprintf(" · %.0f°C", batTemp)
-		}
-		batStatus = st
 		batRatio = b.Percent / 100.0
 	}
 
-	btLabel := ""
-	btRatio := 0.0
-	for _, bt := range snap.Bluetooth {
-		if bt.Connected && bt.Battery != "" {
-			pctStr := strings.TrimSuffix(strings.TrimSpace(bt.Battery), "%")
-			if v, err := strconv.ParseFloat(pctStr, 64); err == nil && v > 0 {
-				btLabel = fmt.Sprintf("%.0f%%", v)
-				btRatio = v / 100.0
-				break
-			}
-		}
-	}
+	// Build Tab 2: Full 4-Group Pro Sensor Sheet (all metrics visible in 1 clean view!)
+	sections := make([]sensorSectionDTO, 0, 4)
 
-	// Build rich click-to-inspect detail overlays for ALL 7 cards (matching user's 6 screenshots!)
-	details := make(map[string][]detailRowDTO, 7)
-
-	// 1. CPU Detail
-	cpuTempStr := "—"
+	// Section 1: Compute (CPU + GPU)
+	s1 := []sensorRowDTO{}
 	if cpuTemp > 0 {
-		cpuTempStr = fmt.Sprintf("%.0f°C · 最高 %.0f°C", cpuTemp, cpuPeak)
+		s1 = append(s1, sensorRowDTO{Key: "CPU 温度", Value: fmt.Sprintf("%.0f°C · 峰值 %.0f°C", cpuTemp, cpuPeak)})
 	}
-	pFreqStr := "—"
 	if hw.PCoreFreqGHz > 0 {
-		pFreqStr = fmt.Sprintf("%.2f GHz", hw.PCoreFreqGHz)
+		s1 = append(s1, sensorRowDTO{Key: "性能核频率", Value: fmt.Sprintf("%.2f GHz", hw.PCoreFreqGHz)})
 	}
-	eFreqStr := "—"
 	if hw.ECoreFreqGHz > 0 {
-		eFreqStr = fmt.Sprintf("%.2f GHz", hw.ECoreFreqGHz)
+		s1 = append(s1, sensorRowDTO{Key: "能效核频率", Value: fmt.Sprintf("%.2f GHz", hw.ECoreFreqGHz)})
 	}
-	details["cpu"] = []detailRowDTO{
-		{Key: "CPU 温度", Value: cpuTempStr},
-		{Key: "性能核心频率", Value: pFreqStr},
-		{Key: "能效核心频率", Value: eFreqStr},
-		{Key: "平均负载", Value: fmt.Sprintf("%.2f · %.2f · %.2f", snap.CPU.Load1, snap.CPU.Load5, snap.CPU.Load15)},
-	}
-
-	// 2. GPU Detail
-	gpuRows := []detailRowDTO{
-		{Key: "GPU 功耗", Value: fmt.Sprintf("%.2f W", hw.GPUPowerW)},
-		{Key: "GPU 使用率", Value: fmt.Sprintf("%.1f%%", gpuPct)},
-	}
+	s1 = append(s1,
+		sensorRowDTO{Key: "平均负载", Value: fmt.Sprintf("%.2f · %.2f · %.2f", snap.CPU.Load1, snap.CPU.Load5, snap.CPU.Load15)},
+		sensorRowDTO{Key: "GPU 功耗 / 占比", Value: fmt.Sprintf("%.2f W · %.0f%%", hw.GPUPowerW, gpuPct)},
+	)
 	if gpuTemp > 0 {
-		gpuRows = append(gpuRows, detailRowDTO{Key: "GPU 温度", Value: fmt.Sprintf("%.0f°C", gpuTemp)})
+		s1 = append(s1, sensorRowDTO{Key: "GPU 温度 / 频率", Value: fmt.Sprintf("%.0f°C · %.0f MHz", gpuTemp, hw.GPUFreqMHz)})
 	}
-	if hw.GPUFreqMHz > 0 {
-		gpuRows = append(gpuRows, detailRowDTO{Key: "GPU 频率", Value: fmt.Sprintf("%.0f MHz", hw.GPUFreqMHz)})
-	}
-	details["gpu"] = gpuRows
+	sections = append(sections, sensorSectionDTO{Title: "处理器与图形", Rows: s1})
 
-	// 3. Memory Detail
-	details["memory"] = []detailRowDTO{
-		{Key: "内存压力", Value: memTag},
-		{Key: "已使用", Value: formatRAMBytes(snap.Memory.Used)},
-		{Key: "文件缓存", Value: formatRAMBytes(snap.Memory.Cached)},
-		{Key: "立即可用", Value: formatRAMBytes(snap.Memory.Available)},
-		{Key: "交换内存", Value: formatRAMBytes(snap.Memory.SwapUsed)},
-	}
-
-	// 4. Disk / NVMe SMART Detail
-	diskRows := []detailRowDTO{
-		{Key: "废纸篓", Value: formatDecimalBytes(snap.TrashSize)},
-		{Key: "读取速度", Value: formatRate(snap.DiskIO.ReadRate)},
-		{Key: "写入速度", Value: formatRate(snap.DiskIO.WriteRate)},
+	// Section 2: Storage & Thermals
+	s2 := []sensorRowDTO{
+		{Key: "废纸篓占用", Value: formatDecimalBytes(snap.TrashSize)},
+		{Key: "磁盘读写", Value: fmt.Sprintf("读 %s · 写 %s", formatRate(snap.DiskIO.ReadRate), formatRate(snap.DiskIO.WriteRate))},
 	}
 	if hw.NVMeAvailable {
-		diskRows = append(diskRows,
-			detailRowDTO{Key: "硬盘健康度", Value: fmt.Sprintf("%d%%", hw.NVMeHealthPct)},
-			detailRowDTO{Key: "累计写入", Value: fmt.Sprintf("%.1f TB", hw.NVMeWrittenTB)},
-			detailRowDTO{Key: "累计读取", Value: fmt.Sprintf("%.1f TB", hw.NVMeReadTB)},
+		s2 = append(s2,
+			sensorRowDTO{Key: "硬盘健康度", Value: fmt.Sprintf("%d%%", hw.NVMeHealthPct)},
+			sensorRowDTO{Key: "累计写入 / 读取", Value: fmt.Sprintf("%.1f TB / %.1f TB", hw.NVMeWrittenTB, hw.NVMeReadTB)},
 		)
 	}
-	if storageTemp > 0 {
-		diskRows = append(diskRows, detailRowDTO{Key: "存储温度", Value: fmt.Sprintf("%.0f °C", storageTemp)})
+	if len(hw.Fans) > 0 {
+		for _, f := range hw.Fans {
+			s2 = append(s2, sensorRowDTO{Key: fmt.Sprintf("风扇 %d", f.Index), Value: fmt.Sprintf("%.0f RPM (%.0f%%)", f.RPM, f.SpeedPct)})
+		}
 	}
-	details["disk"] = diskRows
+	if storageTemp > 0 {
+		s2 = append(s2, sensorRowDTO{Key: "存储温度", Value: fmt.Sprintf("%.0f°C", storageTemp)})
+	}
+	if hw.WiFiTempC > 0 {
+		s2 = append(s2, sensorRowDTO{Key: "Wi-Fi 温度", Value: fmt.Sprintf("%.0f°C", hw.WiFiTempC)})
+	}
+	sections = append(sections, sensorSectionDTO{Title: "存储与温控（只读）", Rows: s2})
 
-	// 5. Network & Wi-Fi Detail (with copyable IPv4, Public IP, Proxy!)
+	// Section 3: Network & Wi-Fi (with one-click copy!)
+	s3 := []sensorRowDTO{}
 	localIP := hw.LocalIPv4
 	if localIP == "" && primaryNet != nil {
 		localIP = primaryNet.IP
 	}
-	netRows := []detailRowDTO{}
 	if localIP != "" {
-		netRows = append(netRows, detailRowDTO{Key: "IPv4", Value: localIP, Copy: localIP})
+		s3 = append(s3, sensorRowDTO{Key: "IPv4", Value: localIP, Copy: localIP})
 	}
 	if hw.PublicIP != "" {
-		netRows = append(netRows, detailRowDTO{Key: "公网 IP", Value: hw.PublicIP, Copy: hw.PublicIP})
+		s3 = append(s3, sensorRowDTO{Key: "公网 IP", Value: hw.PublicIP, Copy: hw.PublicIP})
 	} else {
-		netRows = append(netRows, detailRowDTO{Key: "公网 IP", Value: "检测中…"})
+		s3 = append(s3, sensorRowDTO{Key: "公网 IP", Value: "检测中…"})
 	}
 	if hw.PublicGeo != "" {
-		netRows = append(netRows, detailRowDTO{Key: "位置", Value: hw.PublicGeo})
+		s3 = append(s3, sensorRowDTO{Key: "出口位置", Value: hw.PublicGeo})
 	}
 	if hw.PublicISP != "" {
-		netRows = append(netRows, detailRowDTO{Key: "运营商", Value: hw.PublicISP})
+		s3 = append(s3, sensorRowDTO{Key: "运营商", Value: hw.PublicISP})
 	}
 	if hw.ProxySummary != "" {
-		netRows = append(netRows, detailRowDTO{Key: "代理", Value: hw.ProxySummary, Copy: hw.ProxyAddr})
+		s3 = append(s3, sensorRowDTO{Key: "系统代理", Value: hw.ProxySummary, Copy: hw.ProxyAddr})
 	} else if snap.Proxy.Enabled {
 		ps := snap.Proxy.Type + " · " + snap.Proxy.Host
-		netRows = append(netRows, detailRowDTO{Key: "代理", Value: ps, Copy: snap.Proxy.Host})
-	}
-	if hw.PublicIP != "" && hw.PublicCountry != "" {
-		netRows = append(netRows, detailRowDTO{Key: "出口节点", Value: hw.PublicIP + " · " + hw.PublicCountry, Copy: hw.PublicIP})
+		s3 = append(s3, sensorRowDTO{Key: "系统代理", Value: ps, Copy: snap.Proxy.Host})
 	}
 	if hw.WiFiConnected {
-		netRows = append(netRows, detailRowDTO{
-			Key:   "信号",
-			Value: fmt.Sprintf("%s · %d dBm", hw.WiFiQuality, hw.WiFiRSSI),
-		})
+		s3 = append(s3, sensorRowDTO{Key: "Wi-Fi 信号", Value: fmt.Sprintf("%s · %d dBm", hw.WiFiQuality, hw.WiFiRSSI)})
 		linkParts := []string{}
 		if hw.WiFiPHYMode != "" {
 			linkParts = append(linkParts, hw.WiFiPHYMode)
@@ -681,124 +586,85 @@ func buildPopoverDTO(snap statuscore.MetricsSnapshot, hw hwdetail.HardwareDetail
 			linkParts = append(linkParts, fmt.Sprintf("%.0f Mbps", hw.WiFiTxRateMbps))
 		}
 		if len(linkParts) > 0 {
-			netRows = append(netRows, detailRowDTO{Key: "链路", Value: strings.Join(linkParts, " · ")})
+			s3 = append(s3, sensorRowDTO{Key: "无线链路", Value: strings.Join(linkParts, " · ")})
 		}
 	}
-	details["network"] = netRows
+	sections = append(sections, sensorSectionDTO{Title: "网络与无线链路", Rows: s3})
 
-	// 6. Fan & Thermal Detail
-	fanRows := []detailRowDTO{}
-	if len(hw.Fans) > 0 {
-		for _, f := range hw.Fans {
-			fanRows = append(fanRows, detailRowDTO{
-				Key:   fmt.Sprintf("风扇 %d", f.Index),
-				Value: fmt.Sprintf("%.0f RPM", f.RPM),
-			})
-		}
-	} else {
-		fanRows = append(fanRows, detailRowDTO{Key: "风扇", Value: "无风扇 / 0 RPM"})
+	// Section 4: Battery & Power Delivery
+	cycles := hw.BatteryCycleCount
+	if cycles <= 0 && len(snap.Batteries) > 0 {
+		cycles = snap.Batteries[0].CycleCount
 	}
-	if storageTemp > 0 {
-		fanRows = append(fanRows, detailRowDTO{Key: "存储温度", Value: fmt.Sprintf("%.0f°C", storageTemp)})
-	}
-	if hw.WiFiTempC > 0 {
-		fanRows = append(fanRows, detailRowDTO{Key: "Wi-Fi 温度", Value: fmt.Sprintf("%.0f°C", hw.WiFiTempC)})
-	}
-	if cpuTemp > 0 {
-		fanRows = append(fanRows, detailRowDTO{Key: "CPU 温度", Value: fmt.Sprintf("%.0f°C", cpuTemp)})
-	}
-	if gpuTemp > 0 {
-		fanRows = append(fanRows, detailRowDTO{Key: "GPU 温度", Value: fmt.Sprintf("%.0f°C", gpuTemp)})
-	}
-	details["fan"] = fanRows
-
-	// 7. Battery & Power Input Detail (All 9 rows from screenshot!)
-	cyclesVal := hw.BatteryCycleCount
-	if cyclesVal <= 0 && len(snap.Batteries) > 0 {
-		cyclesVal = snap.Batteries[0].CycleCount
-	}
-	batRows := []detailRowDTO{
-		{Key: "电池循环计数", Value: fmt.Sprintf("%d", cyclesVal)},
+	s4 := []sensorRowDTO{
+		{Key: "电池循环计数", Value: fmt.Sprintf("%d 次", cycles)},
 	}
 	if hw.BatteryMaxCapMAh > 0 {
-		batRows = append(batRows, detailRowDTO{Key: "电池满充容量", Value: fmt.Sprintf("%d mAh", hw.BatteryMaxCapMAh)})
+		s4 = append(s4, sensorRowDTO{Key: "电池满充容量", Value: fmt.Sprintf("%d mAh", hw.BatteryMaxCapMAh)})
 	}
 	if batTemp > 0 {
-		batRows = append(batRows, detailRowDTO{Key: "电池温度", Value: fmt.Sprintf("%.0f°C", batTemp)})
+		s4 = append(s4, sensorRowDTO{Key: "电池温度", Value: fmt.Sprintf("%.0f°C", batTemp)})
 	}
-	batRows = append(batRows,
-		detailRowDTO{Key: "电池功率", Value: fmt.Sprintf("%.2f W", hw.BatteryPowerW)},
-		detailRowDTO{Key: "整机功耗", Value: fmt.Sprintf("%.2f W", sysW)},
+	s4 = append(s4,
+		sensorRowDTO{Key: "电池功率", Value: fmt.Sprintf("%.2f W", hw.BatteryPowerW)},
+		sensorRowDTO{Key: "整机功耗", Value: fmt.Sprintf("%.2f W", sysW)},
 	)
 	if hw.AdapterVoltageV > 0 {
-		batRows = append(batRows, detailRowDTO{Key: "电源输入电压", Value: fmt.Sprintf("%.2f V", hw.AdapterVoltageV)})
+		s4 = append(s4, sensorRowDTO{Key: "电源输入电压", Value: fmt.Sprintf("%.2f V", hw.AdapterVoltageV)})
 	}
 	if hw.AdapterCurrentA > 0 {
-		batRows = append(batRows, detailRowDTO{Key: "电源输入电流", Value: fmt.Sprintf("%.2f A", hw.AdapterCurrentA)})
+		s4 = append(s4, sensorRowDTO{Key: "电源输入电流", Value: fmt.Sprintf("%.2f A", hw.AdapterCurrentA)})
 	}
 	if hw.AdapterPowerInW > 0 {
-		batRows = append(batRows, detailRowDTO{Key: "电源输入功率", Value: fmt.Sprintf("%.2f W", hw.AdapterPowerInW)})
+		s4 = append(s4, sensorRowDTO{Key: "电源输入功率", Value: fmt.Sprintf("%.2f W", hw.AdapterPowerInW)})
 	}
 	if ratedW > 0 {
-		batRows = append(batRows, detailRowDTO{Key: "电源额定功率", Value: fmt.Sprintf("%d W", ratedW)})
+		s4 = append(s4, sensorRowDTO{Key: "电源额定功率", Value: fmt.Sprintf("%d W", ratedW)})
 	}
-	details["battery"] = batRows
+	sections = append(sections, sensorSectionDTO{Title: "电池与电源输入", Rows: s4})
 
-	procs := sampleTop5Processes(sortBy)
+	procs := sampleTopProcesses(sortBy, 10)
 	sortLabel := "按内存 ▾"
 	if sortBy == "cpu" {
 		sortLabel = "按 CPU ▾"
 	}
 
-	cleaned, uninstalled, optimized := readLifetimeStats()
-
 	return popoverSnapshotDTO{
-		HealthScore:     snap.HealthScore,
-		HealthLabel:     hLabel,
-		HWSummary:       hwSummary,
-		CPUTag:          cpuTag,
-		CPUPct:          fmt.Sprintf("%.0f%%", snap.CPU.Usage),
-		CPUFooter:       cpuFooter,
-		PCoreCount:      snap.CPU.PCoreCount,
-		PerCore:         snap.CPU.PerCore,
-		GPUTag:          gpuTag,
-		GPUPct:          fmt.Sprintf("%.0f%%", gpuPct),
-		GPUFooter:       gpuFooter,
-		GPUHistory:      gpuHistCopy,
-		MemTag:          memTag,
-		MemPressure:     snap.Memory.Pressure,
-		MemPct:          fmt.Sprintf("%.0f%%", snap.Memory.UsedPercent),
-		MemFooter:       fmt.Sprintf("%s / %s", formatRAMBytes(snap.Memory.Used), formatRAMBytes(snap.Memory.Total)),
-		MemHistory:      memHistCopy,
-		DiskTotal:       diskTotal,
-		DiskFree:        diskFree,
-		DiskRatio:       diskRatio,
-		DiskFooter:      diskFooter,
-		NetTag:          netName,
-		NetDown:         formatRate(rxRate),
-		NetFooter:       netFooter,
-		NetHistory:      netHistCopy,
-		FanTag:          fanTag,
-		FanRPM:          fanRPM,
-		FanRatio:        fanRatio,
-		FanFooter:       fanFooter,
-		BatTitle:        batTitle,
-		BatHealth:       batHealth,
-		BatBig:          batBig,
-		BatStatus:       batStatus,
-		BatRatio:        batRatio,
-		BTLabel:         btLabel,
-		BTRatio:         btRatio,
-		ProcSortLabel:   sortLabel,
-		Procs:           procs,
-		StatCleaned:     cleaned,
-		StatUninstalled: fmt.Sprintf("%d", uninstalled),
-		StatOptimized:   fmt.Sprintf("%d", optimized),
-		Details:         details,
+		HealthScore:    snap.HealthScore,
+		HealthLabel:    hLabel,
+		HWSummary:      hwSummary,
+		CPUTag:         cpuTag,
+		CPUPct:         fmt.Sprintf("%.0f%%", snap.CPU.Usage),
+		CPUFooter:      cpuFooter,
+		PCoreCount:     snap.CPU.PCoreCount,
+		PerCore:        snap.CPU.PerCore,
+		GPUTag:         gpuTag,
+		GPUPct:         fmt.Sprintf("%.0f%%", gpuPct),
+		GPUFooter:      gpuFooter,
+		GPUHistory:     gpuHistCopy,
+		MemPct:         fmt.Sprintf("%.0f%%", snap.Memory.UsedPercent),
+		MemSub:         fmt.Sprintf("%s / %s", formatRAMBytes(snap.Memory.Used), formatRAMBytes(snap.Memory.Total)),
+		MemTag:         memTag,
+		MemPressure:    snap.Memory.Pressure,
+		MemRatio:       snap.Memory.UsedPercent / 100.0,
+		DiskFree:       diskFree,
+		DiskMeta:       diskMeta,
+		DiskRatio:      diskRatio,
+		DiskIOFooter:   diskIOFooter,
+		NetPrimary:     netPrimary,
+		NetSub:         netSub,
+		FanPrimary:     fanPrimary,
+		FanSub:         fanSub,
+		BatPrimary:     batPrimary,
+		BatSub:         batSub,
+		BatRatio:       batRatio,
+		SensorSections: sections,
+		ProcSortLabel:  sortLabel,
+		Procs:          procs,
 	}
 }
 
-func sampleTop5Processes(sortBy string) []popoverProcDTO {
+func sampleTopProcesses(sortBy string, limit int) []popoverProcDTO {
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
 	raw, err := exec.CommandContext(ctx, "/bin/ps", "-Aceo", "pcpu=,rss=,comm=").Output()
@@ -843,8 +709,8 @@ func sampleTop5Processes(sortBy string) []popoverProcDTO {
 			return rows[i].cpu > rows[j].cpu
 		})
 	}
-	if len(rows) > 5 {
-		rows = rows[:5]
+	if len(rows) > limit {
+		rows = rows[:limit]
 	}
 	out := make([]popoverProcDTO, 0, len(rows))
 	for _, r := range rows {
@@ -858,72 +724,24 @@ func sampleTop5Processes(sortBy string) []popoverProcDTO {
 	return out
 }
 
-func readLifetimeStats() (cleaned string, uninstalled int, optimized int) {
-	home, _ := os.UserHomeDir()
-	f, err := os.Open(filepath.Join(home, ".config", "mole", "operations.log"))
-	if err != nil {
-		return "0 B", 0, 0
-	}
-	defer func() { _ = f.Close() }()
-
-	var freedBytes float64
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		ln := sc.Text()
-		if strings.Contains(ln, "DRY-RUN") {
-			continue
-		}
-		if strings.Contains(ln, "SUMMARY") || strings.Contains(ln, "END") {
-			if strings.Contains(ln, "OPTIMIZE") {
-				optimized++
-			} else if strings.Contains(ln, "UNINSTALL") {
-				uninstalled++
-			} else if idx := strings.Index(ln, "freed="); idx >= 0 {
-				rest := ln[idx+6:]
-				if sp := strings.IndexAny(rest, " \t,"); sp > 0 {
-					rest = rest[:sp]
-				}
-				freedBytes += parseSimpleBytes(rest)
-			}
-		}
-	}
-	if freedBytes <= 0 {
-		return "0 B", uninstalled, optimized
-	}
-	return formatDecimalBytes(uint64(freedBytes)), uninstalled, optimized
-}
-
-func parseSimpleBytes(s string) float64 {
-	s = strings.TrimSpace(strings.ToUpper(s))
-	mult := 1.0
-	switch {
-	case strings.HasSuffix(s, "GB"):
-		mult = 1e9
-		s = strings.TrimSuffix(s, "GB")
-	case strings.HasSuffix(s, "MB"):
-		mult = 1e6
-		s = strings.TrimSuffix(s, "MB")
-	case strings.HasSuffix(s, "KB"):
-		mult = 1e3
-		s = strings.TrimSuffix(s, "KB")
-	case strings.HasSuffix(s, "B"):
-		s = strings.TrimSuffix(s, "B")
-	}
-	v, _ := strconv.ParseFloat(strings.TrimSpace(s), 64)
-	return v * mult
-}
-
 func formatRAMBytes(b uint64) string {
 	const gib = 1024.0 * 1024.0 * 1024.0
 	const mib = 1024.0 * 1024.0
 	if float64(b) >= gib {
 		val := float64(b) / gib
-		if val == float64(int(val)) {
-			return fmt.Sprintf("%.0f GB", val)
+		if math.Abs(val-math.Round(val)) < 0.05 {
+			return fmt.Sprintf("%.0f GB", math.Round(val))
 		}
 		return fmt.Sprintf("%.2f GB", val)
 	}
 	return fmt.Sprintf("%.0f MB", float64(b)/mib)
+}
+
+func formatWholeGB(b uint64) string {
+	if b >= 1_000_000_000_000 {
+		return fmt.Sprintf("%.1f TB", float64(b)/1e12)
+	}
+	return fmt.Sprintf("%.0f GB", math.Round(float64(b)/1e9))
 }
 
 func formatDecimalBytes(b uint64) string {
@@ -933,7 +751,7 @@ func formatDecimalBytes(b uint64) string {
 	case b >= 1_000_000_000:
 		return fmt.Sprintf("%.1f GB", float64(b)/1e9)
 	case b >= 1_000_000:
-		return fmt.Sprintf("%.1f MB", float64(b)/1e6)
+		return fmt.Sprintf("%.0f MB", float64(b)/1e6)
 	case b >= 1_000:
 		return fmt.Sprintf("%.0f KB", float64(b)/1e3)
 	default:

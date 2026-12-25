@@ -1,0 +1,81 @@
+name: Aera CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aera-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Frontend Typecheck & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: desktop/frontend/pnpm-lock.yaml
+
+      - name: Install & Build Frontend
+        working-directory: desktop/frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+  go-macos:
+    name: Go Tests, Native Helpers & Packaging Sanity (macOS)
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            desktop/go.sum
+
+      - name: Validate Root Mole Go Core
+        run: |
+          go test ./cmd/... ./pkg/statuscore/...
+
+      - name: Run Aera Desktop Go Tests
+        working-directory: desktop
+        run: |
+          go test -count=1 ./internal/audit/... ./internal/prefs/... ./internal/runner/... ./internal/services/...
+
+      - name: Build Standalone Native Helpers (aera-core & aera-menubar)
+        working-directory: desktop
+        run: |
+          go build -ldflags="-s -w" -o /tmp/aera-core ./cmd/aera-core
+          go build -ldflags="-s -w" -o /tmp/aera-menubar ./cmd/aera-menubar
+
+      - name: Verify Bridge & Packaging Scripts Syntax + wails.json XML Safety
+        run: |
+          bash -n desktop/bridge/*.sh desktop/scripts/*.sh
+          python3 -c '
+          import json
+          with open("desktop/wails.json") as f:
+              cfg = json.load(f)
+          for k, v in cfg.get("info", {}).items():
+              if isinstance(v, str) and "&" in v and "&amp;" not in v:
+                  raise SystemExit(f"Unescaped & in wails.json info.{k}: {v}")
+          print("wails.json XML-safe check passed")
+          '

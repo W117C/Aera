@@ -84,9 +84,10 @@ plutil -lint "$HELPER_APP/Contents/Info.plist"
 echo "==> Bundling Mole core & Aera bridges into Aera.app..."
 "$SCRIPT_DIR/bundle_resources.sh" "$APP_BUNDLE"
 
-echo "==> Ad-hoc signing helper & main bundle..."
-codesign --force --deep --sign - "$HELPER_APP" 2>/dev/null || true
-codesign --force --deep --sign - "$APP_BUNDLE" 2>/dev/null || true
+echo "==> Signing helper & main bundle..."
+SIGN_ID="${AERA_CODESIGN_IDENTITY:--}"
+codesign --force --deep --sign "$SIGN_ID" "$HELPER_APP" 2>/dev/null || true
+codesign --force --deep --sign "$SIGN_ID" "$APP_BUNDLE" 2>/dev/null || true
 
 echo "==> Staging DMG layout..."
 STAGE_DIR="$(mktemp -d)"

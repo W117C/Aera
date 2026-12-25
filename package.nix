@@ -24,6 +24,7 @@ buildGo126Module {
       ./go.sum
       # Go sources only; tests are not run (doCheck = false).
       (fs.fileFilter goSource ./cmd)
+      (fs.fileFilter goSource ./pkg)
       (fs.fileFilter goSource ./internal)
       (fs.fileFilter (f: f.hasExt "sh") ./bin)
       ./lib
