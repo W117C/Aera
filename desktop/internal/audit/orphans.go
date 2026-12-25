@@ -227,10 +227,11 @@ func ScanOrphansWithRefs(homeDir string, extraAppDirs []string, referencedPaths 
 	}
 
 	appDirs := []string{"/Applications", "/System/Applications", filepath.Join(homeDir, "Applications")}
-	if len(extraAppDirs) > 0 {
+	sandboxed := len(extraAppDirs) > 0
+	if sandboxed {
 		appDirs = extraAppDirs
 	}
-	inv := collectInstalledInventory(homeDir, appDirs)
+	inv := collectInstalledInventory(homeDir, appDirs, !sandboxed)
 	univ := &ActiveUniverse{
 		inv:             inv,
 		referencedPaths: referencedPaths,
@@ -441,7 +442,7 @@ func looksSensitiveConfigDir(topChildren []string) bool {
 	return false
 }
 
-func collectInstalledInventory(homeDir string, appDirs []string) installedInventory {
+func collectInstalledInventory(homeDir string, appDirs []string, includeHostBins bool) installedInventory {
 	inv := installedInventory{
 		exactTokens:   make(map[string]string),
 		bundleIDs:     make(map[string]string),
@@ -484,7 +485,18 @@ func collectInstalledInventory(homeDir string, appDirs []string) installedInvent
 		inv.addAppOwner(ref.name, ref.meta)
 	}
 
-	for _, bdir := range extendedSearchBinDirs(homeDir) {
+	var binDirs []string
+	if includeHostBins {
+		binDirs = extendedSearchBinDirs(homeDir)
+	} else if homeDir != "" {
+		// In sandboxed unit tests, only inspect user-scoped bin dirs inside the temp homeDir.
+		for _, d := range extendedSearchBinDirs(homeDir) {
+			if strings.HasPrefix(d, homeDir+string(filepath.Separator)) {
+				binDirs = append(binDirs, d)
+			}
+		}
+	}
+	for _, bdir := range binDirs {
 		if bdir == "/usr/bin" || bdir == "/bin" || bdir == "/usr/sbin" || bdir == "/sbin" {
 			continue
 		}

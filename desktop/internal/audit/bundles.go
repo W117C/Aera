@@ -53,7 +53,7 @@ func BuildActiveUniverse(
 		appDirs = extraAppDirs
 	}
 
-	inv := collectInstalledInventory(homeDir, appDirs)
+	inv := collectInstalledInventory(homeDir, appDirs, !sandboxed)
 
 	// Supplement with Spotlight-indexed .app bundles outside standard folders (real host only)
 	if !sandboxed {
