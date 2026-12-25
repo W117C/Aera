@@ -15,8 +15,10 @@ import {
   Package,
   RefreshCw,
   Shield,
+  ShieldCheck,
   ShieldPlus,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
 import { services } from '../../wailsjs/go/models';
@@ -47,7 +49,9 @@ interface CleanPageProps {
   lastExecResult: services.CleanExecuteResult | null;
   onScan: (includeSystem: boolean) => void;
   onCancel: () => void;
-  onExecute: (selectedIDs: string[], includeSystem: boolean) => void;
+  onPrecheck: (selectedIDs: string[]) => Promise<services.CleanPrecheckResult>;
+  onExecute: (selectedIDs: string[], includeSystem: boolean, moveToTrash: boolean, dryRun: boolean) => void;
+  onOpenTrash: () => void;
   onReveal: (path: string) => void;
   onAddWhitelist: (path: string) => Promise<void>;
 }
@@ -89,13 +93,17 @@ export const CleanPage: React.FC<CleanPageProps> = ({
   lastExecResult,
   onScan,
   onCancel,
+  onPrecheck,
   onExecute,
+  onOpenTrash,
   onReveal,
   onAddWhitelist,
 }) => {
   const prefersReduced = Boolean(useReducedMotion());
   const [showDeepAudit, setShowDeepAudit] = useState(false);
   const [includeSystem, setIncludeSystem] = useState(false);
+  const [moveToTrash, setMoveToTrash] = useState(true);
+  const [precheck, setPrecheck] = useState<services.CleanPrecheckResult | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [expandedCats, setExpandedCats] = useState<Set<string>>(new Set());
   const [expandedApps, setExpandedApps] = useState<Set<string>>(new Set());
@@ -261,14 +269,33 @@ export const CleanPage: React.FC<CleanPageProps> = ({
               {dict.clean.cancel}
             </button>
           ) : scanResult && scanResult.categories.length > 0 ? (
-            <button
-              type="button"
-              disabled={selectedIds.size === 0}
-              onClick={() => setConfirmOpen(true)}
-              className="aera-btn-primary cursor-pointer rounded-full px-6 py-2.5 text-xs font-semibold tabular-nums transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-35"
-            >
-              {dict.clean.cleanButton}（{formatBytes(stats.selectedBytes)}）
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={selectedIds.size === 0}
+                onClick={() => onExecute(Array.from(selectedIds), includeSystem, moveToTrash, true)}
+                title="只做五重安全护栏与运行中应用预检，不删除任何文件"
+                className="aera-btn-secondary cursor-pointer rounded-full px-3.5 py-2.5 text-xs font-medium transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-35"
+              >
+                模拟试跑
+              </button>
+              <button
+                type="button"
+                disabled={selectedIds.size === 0}
+                onClick={async () => {
+                  try {
+                    const p = await onPrecheck(Array.from(selectedIds));
+                    setPrecheck(p);
+                  } catch {
+                    setPrecheck(null);
+                  }
+                  setConfirmOpen(true);
+                }}
+                className="aera-btn-primary cursor-pointer rounded-full px-6 py-2.5 text-xs font-semibold tabular-nums transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-35"
+              >
+                {moveToTrash ? '移入废纸篓' : dict.clean.cleanButton}（{formatBytes(stats.selectedBytes)}）
+              </button>
+            </div>
           ) : (
             <button
               type="button"
@@ -320,6 +347,25 @@ export const CleanPage: React.FC<CleanPageProps> = ({
             </>
           )}
 
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => setMoveToTrash((v) => !v)}
+            title={
+              moveToTrash
+                ? '安全模式（推荐）：仅处理你勾选的精确路径，全部先移入 macOS 废纸篓，确认无误后可清空或右键放回原处'
+                : '直接彻底删除模式：立即释放空间，删除后无法从废纸篓恢复'
+            }
+            className="flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 font-medium transition hover:opacity-90 disabled:opacity-40"
+            style={{
+              background: moveToTrash ? 'var(--status-ok-bg)' : 'var(--status-warn-bg)',
+              color: moveToTrash ? 'var(--status-ok)' : 'var(--status-warn)',
+            }}
+          >
+            {moveToTrash ? <ShieldCheck className="h-3.5 w-3.5" /> : <Trash2 className="h-3.5 w-3.5" />}
+            <span>{moveToTrash ? '移入废纸篓 · 可放回原处' : '彻底删除 · 不可恢复'}</span>
+          </button>
+
           <label
             className="aera-btn-secondary flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 font-medium"
             style={{ color: 'var(--text-secondary)' }}
@@ -334,15 +380,6 @@ export const CleanPage: React.FC<CleanPageProps> = ({
             <Lock className="h-3 w-3" />
             <span>{dict.clean.includeSystem}</span>
           </label>
-
-          {!includeSystem && (
-            <span
-              className="hidden rounded-full px-2.5 py-1 text-[11px] font-medium sm:inline-flex"
-              style={{ background: 'var(--status-ok-bg)', color: 'var(--status-ok)' }}
-            >
-              {dict.clean.passwordlessChip}
-            </span>
-          )}
         </div>
 
         {/* Advanced Entry: Deep Audit */}
@@ -370,18 +407,52 @@ export const CleanPage: React.FC<CleanPageProps> = ({
       )}
 
       {lastExecResult && !busy && (
-        <div className="aera-card flex items-center gap-3 rounded-2xl px-4 py-2.5 text-xs tabular-nums">
-          <span className="h-2 w-2 rounded-full" style={{ background: 'var(--status-ok)' }} />
-          <span className="font-semibold" style={{ color: 'var(--status-ok)' }}>
-            {dict.clean.freed} {formatBytes(lastExecResult.freed_bytes)}
-          </span>
-          <span style={{ color: 'var(--text-secondary)' }}>
-            {lastExecResult.items_cleaned} {dict.clean.items}
-          </span>
-          {lastExecResult.excluded_count > 0 && (
-            <span style={{ color: 'var(--text-muted)' }}>
-              · {dict.clean.skipped} {lastExecResult.excluded_count}
+        <div className="aera-card flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-2.5 text-xs tabular-nums">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span
+              className="h-2 w-2 rounded-full"
+              style={{ background: lastExecResult.dry_run ? 'var(--status-warn)' : 'var(--status-ok)' }}
+            />
+            <span
+              className="font-semibold"
+              style={{ color: lastExecResult.dry_run ? 'var(--status-warn)' : 'var(--status-ok)' }}
+            >
+              {lastExecResult.dry_run
+                ? `模拟试跑通过（未删任何文件）· 预计释放 ${formatBytes(lastExecResult.freed_bytes)}`
+                : lastExecResult.move_to_trash
+                  ? `已安全移入废纸篓 ${formatBytes(lastExecResult.freed_bytes)}`
+                  : `${dict.clean.freed} ${formatBytes(lastExecResult.freed_bytes)}`}
             </span>
+            <span style={{ color: 'var(--text-secondary)' }}>
+              {lastExecResult.items_cleaned} {dict.clean.items}
+            </span>
+            {(lastExecResult.skipped_running ?? 0) > 0 && (
+              <span
+                className="rounded-full px-2 py-0.5 text-[10.5px]"
+                style={{ background: 'var(--status-warn-bg)', color: 'var(--status-warn)' }}
+              >
+                跳过运行中 {lastExecResult.skipped_running} 项（{(lastExecResult.running_apps ?? []).join('、')}）
+              </span>
+            )}
+            {(lastExecResult.blocked_safe ?? 0) > 0 && (
+              <span
+                className="rounded-full px-2 py-0.5 text-[10.5px]"
+                style={{ background: 'var(--status-ok-bg)', color: 'var(--status-ok)' }}
+              >
+                红线护栏保护 {lastExecResult.blocked_safe} 项
+              </span>
+            )}
+          </div>
+
+          {!lastExecResult.dry_run && lastExecResult.move_to_trash && lastExecResult.items_cleaned > 0 && (
+            <button
+              type="button"
+              onClick={onOpenTrash}
+              className="aera-btn-secondary flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-medium transition hover:bg-[var(--bg-hover)]"
+            >
+              <Trash2 className="h-3 w-3" />
+              打开废纸篓检查 / 放回原处
+            </button>
           )}
         </div>
       )}
@@ -725,17 +796,37 @@ export const CleanPage: React.FC<CleanPageProps> = ({
 
       <ConfirmDialog
         open={confirmOpen}
-        title={dict.clean.confirmTitle}
-        description={dict.clean.confirmDesc}
-        statsLabel={`${stats.selectedCount} ${dict.clean.items} · ${formatBytes(stats.selectedBytes)}`}
-        note={includeSystem && stats.hasSudo ? dict.clean.confirmSudo : undefined}
+        title={moveToTrash ? '安全移入废纸篓？' : dict.clean.confirmTitle}
+        description={
+          moveToTrash
+            ? '仅移动你勾选的精确缓存路径至 macOS 废纸篓，不碰钥匙串、登录凭证、文档与网盘。确认各应用运行正常后再清空废纸篓，随时可右键「放回原处」。'
+            : dict.clean.confirmDesc
+        }
+        statsLabel={
+          precheck
+            ? `通过五重安全校验 ${precheck.safe_count} 项 · ${formatBytes(precheck.safe_bytes)}`
+            : `${stats.selectedCount} ${dict.clean.items} · ${formatBytes(stats.selectedBytes)}`
+        }
+        note={
+          [
+            precheck && precheck.skipped_running > 0
+              ? `检测到 ${(precheck.running_apps ?? []).join('、')} 正在运行，将自动跳过其 ${precheck.skipped_running} 项活跃缓存以防损坏。`
+              : '',
+            precheck && precheck.blocked_safe > 0
+              ? `Go 安全红线已自动拦下 ${precheck.blocked_safe} 项高敏路径。`
+              : '',
+            includeSystem && stats.hasSudo ? dict.clean.confirmSudo : '',
+          ]
+            .filter(Boolean)
+            .join(' ') || undefined
+        }
         cancelLabel={dict.clean.confirmCancel}
-        confirmLabel={dict.clean.confirmProceed}
-        tone="danger"
+        confirmLabel={moveToTrash ? '移入废纸篓（可恢复）' : dict.clean.confirmProceed}
+        tone={moveToTrash ? 'safe' : 'danger'}
         onCancel={() => setConfirmOpen(false)}
         onConfirm={() => {
           setConfirmOpen(false);
-          onExecute(Array.from(selectedIds), includeSystem);
+          onExecute(Array.from(selectedIds), includeSystem, moveToTrash, false);
         }}
       />
     </div>

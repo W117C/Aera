@@ -836,8 +836,14 @@ export namespace services {
 	    items_cleaned: number;
 	    categories: number;
 	    system_included: boolean;
+	    move_to_trash: boolean;
 	    dry_run: boolean;
 	    excluded_count: number;
+	    skipped_running: number;
+	    running_apps?: string[];
+	    blocked_safe: number;
+	    blocked_reasons?: string[];
+	    failed_count: number;
 	    duration_ms: number;
 	
 	    static createFrom(source: any = {}) {
@@ -850,12 +856,44 @@ export namespace services {
 	        this.items_cleaned = source["items_cleaned"];
 	        this.categories = source["categories"];
 	        this.system_included = source["system_included"];
+	        this.move_to_trash = source["move_to_trash"];
 	        this.dry_run = source["dry_run"];
 	        this.excluded_count = source["excluded_count"];
+	        this.skipped_running = source["skipped_running"];
+	        this.running_apps = source["running_apps"];
+	        this.blocked_safe = source["blocked_safe"];
+	        this.blocked_reasons = source["blocked_reasons"];
+	        this.failed_count = source["failed_count"];
 	        this.duration_ms = source["duration_ms"];
 	    }
 	}
 	
+	export class CleanPrecheckResult {
+	    safe_count: number;
+	    safe_bytes: number;
+	    skipped_running: number;
+	    running_apps: string[];
+	    blocked_safe: number;
+	    blocked_reasons: string[];
+	    sudo_count: number;
+	    whitelist_skip: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new CleanPrecheckResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.safe_count = source["safe_count"];
+	        this.safe_bytes = source["safe_bytes"];
+	        this.skipped_running = source["skipped_running"];
+	        this.running_apps = source["running_apps"];
+	        this.blocked_safe = source["blocked_safe"];
+	        this.blocked_reasons = source["blocked_reasons"];
+	        this.sudo_count = source["sudo_count"];
+	        this.whitelist_skip = source["whitelist_skip"];
+	    }
+	}
 	export class UnifiedCategory {
 	    id: string;
 	    name_zh: string;

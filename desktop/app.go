@@ -156,6 +156,10 @@ func (a *App) OpenPath(path string) error {
 	return macos.OpenPath(path)
 }
 
+func (a *App) OpenTrash() error {
+	return macos.OpenTrash()
+}
+
 func (a *App) GetFileIcon(path string) string {
 	return macos.FileIconDataURL(path, 64)
 }
@@ -246,8 +250,12 @@ func (a *App) GetLastCleanScan() *services.CleanScanResult {
 	return a.clean.LastScan()
 }
 
-func (a *App) ExecuteClean(selectedIDs []string, includeSystem bool, dryRun bool) (services.CleanExecuteResult, error) {
-	return a.clean.Execute(a.ctx, selectedIDs, includeSystem, dryRun)
+func (a *App) PrecheckCleanSelection(selectedIDs []string) services.CleanPrecheckResult {
+	return a.clean.PrecheckSelection(selectedIDs)
+}
+
+func (a *App) ExecuteClean(selectedIDs []string, includeSystem bool, moveToTrash bool, dryRun bool) (services.CleanExecuteResult, error) {
+	return a.clean.Execute(a.ctx, selectedIDs, includeSystem, moveToTrash, dryRun)
 }
 
 // --- P2: Apps (Uninstaller, App Slim, System Optimize) ---

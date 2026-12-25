@@ -342,9 +342,14 @@ export const WeatherCanvas: React.FC<WeatherCanvasProps> = ({
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('focus', onFocus);
     window.addEventListener('blur', onBlur);
-    startLoop();
+    // Defer initial weather particle canvas start slightly so native macOS frosted window opens smoothly at 60fps
+    const delayTimer = window.setTimeout(() => {
+      if (canvasRef.current) canvasRef.current.style.opacity = '1';
+      startLoop();
+    }, 220);
 
     return () => {
+      window.clearTimeout(delayTimer);
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('blur', onBlur);
@@ -358,7 +363,8 @@ export const WeatherCanvas: React.FC<WeatherCanvasProps> = ({
     <canvas
       ref={canvasRef}
       aria-hidden="true"
-      className="pointer-events-none fixed inset-0 z-10"
+      className="pointer-events-none fixed inset-0 z-10 transition-opacity duration-500"
+      style={{ opacity: 0 }}
     />
   );
 };

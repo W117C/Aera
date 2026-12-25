@@ -30,8 +30,8 @@ export function ConsumeLaunchRoute() {
   return window['go']['main']['App']['ConsumeLaunchRoute']();
 }
 
-export function ExecuteClean(arg1, arg2, arg3) {
-  return window['go']['main']['App']['ExecuteClean'](arg1, arg2, arg3);
+export function ExecuteClean(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['ExecuteClean'](arg1, arg2, arg3, arg4);
 }
 
 export function ExecuteOptimizeTasks(arg1, arg2, arg3) {
@@ -120,6 +120,14 @@ export function OpenFullDiskAccessSettings() {
 
 export function OpenPath(arg1) {
   return window['go']['main']['App']['OpenPath'](arg1);
+}
+
+export function OpenTrash() {
+  return window['go']['main']['App']['OpenTrash']();
+}
+
+export function PrecheckCleanSelection(arg1) {
+  return window['go']['main']['App']['PrecheckCleanSelection'](arg1);
 }
 
 export function PreviewHookCleanup(arg1) {

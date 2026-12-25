@@ -41,6 +41,15 @@ func OpenURL(rawURL string) error {
 	return exec.Command("/usr/bin/open", rawURL).Start()
 }
 
+// OpenTrash opens the current user's macOS Finder Trash window so users can review or Put Back trashed items.
+func OpenTrash() error {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return fmt.Errorf("cannot locate home directory")
+	}
+	return exec.Command("/usr/bin/open", filepath.Join(home, ".Trash")).Run()
+}
+
 func expandHome(p string) string {
 	trimmed := strings.TrimSpace(p)
 	if trimmed == "" {

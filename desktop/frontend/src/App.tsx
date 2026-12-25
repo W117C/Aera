@@ -16,6 +16,8 @@ import {
   LoadHistory,
   LoadWhitelistConfig,
   OpenFullDiskAccessSettings,
+  OpenTrash,
+  PrecheckCleanSelection,
   RefreshDirectory,
   RefreshDiskOverview,
   RemoveCleanWhitelistPattern,
@@ -183,33 +185,29 @@ export function App() {
       }
     };
     void checkRouteHandoff();
-    const onFocus = () => void checkRouteHandoff();
+    const onFocus = () => {
+      void checkRouteHandoff();
+      // Keep Full Disk Access indicator fresh if user just updated macOS Privacy settings
+      void CheckFullDiskAccess().then((st) => setFda(st)).catch(() => {});
+    };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, []);
 
   useEffect(() => {
+    // Tier 0 (Instant cold-start critical path): minimal IPC so Frame 1 paints smoothly with zero lag.
     void (async () => {
       try {
-        const [info, home, loadedPrefs, fdaStatus, recentLogs, vols, wl] = await Promise.all([
-          GetAppInfo(),
+        const [home, loadedPrefs, fdaStatus, initialStatus] = await Promise.all([
           GetHomeDir(),
           GetPreferences(),
           CheckFullDiskAccess(),
-          GetRecentLogs(),
-          ListMountedVolumes(),
-          LoadWhitelistConfig(),
+          GetLatestStatus(),
         ]);
-        setAppInfo(info);
         setHomeDir(home);
         setPreferences(loadedPrefs);
         setLogDrawerOpen(loadedPrefs.show_log_drawer);
         setFda(fdaStatus);
-        setLogs((recentLogs ?? []).slice(-250));
-        setVolumes(vols ?? []);
-        setWhitelist(wl);
-
-        const initialStatus = await GetLatestStatus();
         setStatus(initialStatus);
         if (initialStatus?.snapshot) {
           setMonitorHistory({
@@ -223,6 +221,24 @@ export function App() {
         /* ignore */
       }
     })();
+
+    // Tier 1 (Deferred after initial window entrance finishes): non-critical metadata & logs.
+    const deferTimer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const [info, recentLogs, wl] = await Promise.all([
+            GetAppInfo(),
+            GetRecentLogs(),
+            LoadWhitelistConfig(),
+          ]);
+          setAppInfo(info);
+          setLogs((recentLogs ?? []).slice(-250));
+          setWhitelist(wl);
+        } catch {
+          /* ignore */
+        }
+      })();
+    }, 400);
 
     EventsOn('aera:status', (upd: statuscore.StreamUpdate) => {
       lastStatusEventAtRef.current = Date.now();
@@ -251,6 +267,7 @@ export function App() {
     });
 
     return () => {
+      window.clearTimeout(deferTimer);
       EventsOff('aera:status');
       EventsOff('aera:log');
       EventsOff('aera:logs:cleared');
@@ -322,10 +339,15 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (route === 'space' && !diskOutput && !diskScanning) void handleScanOverview();
+    if (route === 'space') {
+      if (volumes.length === 0) {
+        void ListMountedVolumes().then((v) => setVolumes(v ?? [])).catch(() => {});
+      }
+      if (!diskOutput && !diskScanning) void handleScanOverview();
+    }
     if (route === 'history') void refreshHistory();
     if (route === 'settings') void refreshWhitelist();
-  }, [route, diskOutput, diskScanning, handleScanOverview, refreshHistory, refreshWhitelist]);
+  }, [route, volumes.length, diskOutput, diskScanning, handleScanOverview, refreshHistory, refreshWhitelist]);
 
   const handleSmartScan = async () => {
     setSmartScanning(true);
@@ -356,12 +378,20 @@ export function App() {
     }
   };
 
-  const handleExecuteClean = async (selectedIDs: string[], includeSystem: boolean) => {
+  const handleExecuteClean = async (
+    selectedIDs: string[],
+    includeSystem: boolean,
+    moveToTrash: boolean,
+    dryRun: boolean
+  ) => {
     setCleanExecuting(true);
     setCleanProgressSection('');
     try {
-      setCleanExecResult(await ExecuteClean(selectedIDs, includeSystem, false));
-      setCleanResult(await ScanClean(includeSystem));
+      const execRes = await ExecuteClean(selectedIDs, includeSystem, moveToTrash, dryRun);
+      setCleanExecResult(execRes);
+      if (!dryRun) {
+        setCleanResult(await ScanClean(includeSystem));
+      }
     } catch {
       /* canceled */
     } finally {
@@ -407,7 +437,7 @@ export function App() {
             </div>
           }
         >
-          <AnimatePresence mode="wait">
+          <AnimatePresence initial={false} mode="wait">
             <motion.div
               key={route}
               initial={{ opacity: 0, y: 5 }}
@@ -446,7 +476,9 @@ export function App() {
                   lastExecResult={cleanExecResult}
                   onScan={handleScanClean}
                   onCancel={() => void CancelTask('clean')}
+                  onPrecheck={(ids) => PrecheckCleanSelection(ids)}
                   onExecute={handleExecuteClean}
+                  onOpenTrash={() => void OpenTrash()}
                   onReveal={(p) => void RevealInFinder(p)}
                   onAddWhitelist={async (p) => {
                     await AddCleanWhitelistPattern(p);

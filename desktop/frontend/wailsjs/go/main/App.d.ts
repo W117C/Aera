@@ -24,7 +24,7 @@ export function ClearLogs():Promise<void>;
 
 export function ConsumeLaunchRoute():Promise<string>;
 
-export function ExecuteClean(arg1:Array<string>,arg2:boolean,arg3:boolean):Promise<services.CleanExecuteResult>;
+export function ExecuteClean(arg1:Array<string>,arg2:boolean,arg3:boolean,arg4:boolean):Promise<services.CleanExecuteResult>;
 
 export function ExecuteOptimizeTasks(arg1:Array<string>,arg2:boolean,arg3:boolean):Promise<services.OptimizeExecuteResult>;
 
@@ -69,6 +69,10 @@ export function LoadWhitelistConfig():Promise<services.WhitelistConfig>;
 export function OpenFullDiskAccessSettings():Promise<void>;
 
 export function OpenPath(arg1:string):Promise<void>;
+
+export function OpenTrash():Promise<void>;
+
+export function PrecheckCleanSelection(arg1:Array<string>):Promise<services.CleanPrecheckResult>;
 
 export function PreviewHookCleanup(arg1:Array<audit.HookEntry>):Promise<Array<audit.HookDiffPreview>>;
 

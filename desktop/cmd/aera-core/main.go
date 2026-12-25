@@ -276,12 +276,17 @@ func (e *engine) dispatch(method string, raw json.RawMessage) (any, error) {
 		var arg struct {
 			SelectedIDs   []string `json:"selected_ids"`
 			IncludeSystem bool     `json:"include_system"`
+			MoveToTrash   *bool    `json:"move_to_trash"`
 			DryRun        bool     `json:"dry_run"`
 		}
 		if err := json.Unmarshal(raw, &arg); err != nil {
 			return nil, err
 		}
-		return e.clean.Execute(e.ctx, arg.SelectedIDs, arg.IncludeSystem, arg.DryRun)
+		moveToTrash := true
+		if arg.MoveToTrash != nil {
+			moveToTrash = *arg.MoveToTrash
+		}
+		return e.clean.Execute(e.ctx, arg.SelectedIDs, arg.IncludeSystem, moveToTrash, arg.DryRun)
 
 	// --- Apps: Uninstall, Slim, Optimize ---
 	case "ListInstalledApps":

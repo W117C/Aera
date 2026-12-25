@@ -93,11 +93,26 @@ func (s *StatusService) SetMode(mode string) {
 }
 
 func (s *StatusService) runWarmLoop(ctx context.Context, interval time.Duration, includeProcs bool) {
+	firstTick := true
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		upd := s.sampleOnce(includeProcs)
+		// Cold-start optimization: emit an ultra-fast CollectFast (~12ms, zero system_profiler)
+		// on the very first tick so the Home window renders instantaneously without CPU/lock stall,
+		// then perform the heavier full enrichment once the UI has settled!
+		s.mu.RLock()
+		isCold := s.latest == nil
+		s.mu.RUnlock()
+
+		var upd statuscore.StreamUpdate
+		if firstTick && isCold {
+			upd = s.sampleFastOnly()
+		} else {
+			upd = s.sampleOnce(includeProcs)
+		}
+		firstTick = false
+
 		if !upd.Snapshot.CollectedAt.IsZero() {
 			s.mu.Lock()
 			cp := upd
@@ -110,7 +125,12 @@ func (s *StatusService) runWarmLoop(ctx context.Context, interval time.Duration,
 			}
 		}
 
-		timer := time.NewTimer(interval)
+		wait := interval
+		if isCold {
+			// Let initial window fade-in finish smoothly before running system_profiler enrichment.
+			wait = 900 * time.Millisecond
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -118,6 +138,20 @@ func (s *StatusService) runWarmLoop(ctx context.Context, interval time.Duration,
 		case <-timer.C:
 		}
 	}
+}
+
+func (s *StatusService) sampleFastOnly() statuscore.StreamUpdate {
+	s.collectMu.Lock()
+	defer s.collectMu.Unlock()
+	snap, err := s.collector.CollectFast()
+	upd := statuscore.StreamUpdate{
+		Snapshot:  snap,
+		Diagnosis: statuscore.DiagnosisLine(snap),
+	}
+	if err != nil {
+		upd.Error = err.Error()
+	}
+	return upd
 }
 
 func (s *StatusService) sampleOnce(includeProcs bool) statuscore.StreamUpdate {

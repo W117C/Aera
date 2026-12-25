@@ -103,20 +103,20 @@ body,
   background: linear-gradient(180deg, rgba(15, 21, 37, 0.6) 0%, rgba(19, 26, 43, 0.68) 100%);
 }
 
-/* Layer 2 translucent frosted cards (readable over any weather particle) */
+/* Layer 2 translucent frosted cards (macOS native NSVisualEffectView already blurs behind the window) */
 .aera-card {
   background: var(--bg-card);
   border: 1px solid var(--border-hairline);
   box-shadow: var(--shadow-card);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
 }
 
 .aera-pill-bar {
   background: rgba(19, 26, 43, 0.48);
   border: 1px solid var(--border-hairline);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
 }
 
 .aera-btn-primary {

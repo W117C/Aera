@@ -8,7 +8,7 @@ interface ConfirmDialogProps {
   statsLabel?: string;
   cancelLabel: string;
   confirmLabel: string;
-  tone?: 'danger' | 'warn';
+  tone?: 'danger' | 'warn' | 'safe';
   onCancel: () => void;
   onConfirm: () => void;
 }
@@ -98,8 +98,13 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             value="confirm"
             className="cursor-pointer rounded-full px-5 py-2 text-xs font-semibold transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F4F6FA]/40"
             style={{
-              background: tone === 'danger' ? 'var(--status-danger)' : 'var(--btn-primary-bg)',
-              color: tone === 'danger' ? '#131A2B' : 'var(--btn-primary-fg)',
+              background:
+                tone === 'danger'
+                  ? 'var(--status-danger)'
+                  : tone === 'safe'
+                    ? 'var(--c-pine)'
+                    : 'var(--btn-primary-bg)',
+              color: '#131A2B',
             }}
           >
             {confirmLabel}
