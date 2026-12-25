@@ -97,3 +97,11 @@ mole_guidelines.md
 # Nix build output symlinks
 /result
 /result-*
+
+# Aera Desktop build & dependency artifacts
+desktop/frontend/node_modules/
+desktop/frontend/dist/
+desktop/build/bin/
+desktop/build/dist/
+*.app/
+

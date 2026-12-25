@@ -1,0 +1,207 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+
+  /* Exact User-Specified 5-Color Midnight Glass Palette */
+  --c-night: #131a2b;
+  --c-snow: #f4f6fa;
+  --c-blush: #f08a8a;
+  --c-amber: #e9a23b;
+  --c-pine: #5fb89a;
+
+  /* Translucent glass layers sitting directly over macOS native NSVisualEffectView */
+  --bg-glass-tint: rgba(19, 26, 43, 0.54);
+  --bg-surface: rgba(19, 26, 43, 0.72);
+  --bg-card: rgba(19, 26, 43, 0.56);
+  --bg-card-strong: rgba(19, 26, 43, 0.78);
+  --bg-subtle: rgba(244, 246, 250, 0.065);
+  --bg-hover: rgba(244, 246, 250, 0.115);
+
+  --border-hairline: rgba(244, 246, 250, 0.11);
+  --border-strong: rgba(244, 246, 250, 0.2);
+
+  /* Crisp high-contrast unified snow-white ink hierarchy */
+  --text-primary: #f4f6fa;
+  --text-secondary: rgba(244, 246, 250, 0.72);
+  --text-muted: rgba(244, 246, 250, 0.46);
+
+  /* Primary sculptural snow-white CTA */
+  --btn-primary-bg: #f4f6fa;
+  --btn-primary-fg: #131a2b;
+
+  /* Strict semantic status tokens from the exact 5-color palette */
+  --status-ok: #5fb89a;
+  --status-ok-bg: rgba(95, 184, 154, 0.16);
+  --status-safe: #5fb89a;
+  --status-safe-bg: rgba(95, 184, 154, 0.16);
+  --status-warn: #e9a23b;
+  --status-warn-bg: rgba(233, 162, 59, 0.16);
+  --status-danger: #f08a8a;
+  --status-danger-bg: rgba(240, 138, 138, 0.18);
+
+  --shadow-card: 0 8px 28px -10px rgba(5, 8, 16, 0.55);
+  --shadow-pill: 0 2px 12px -2px rgba(5, 8, 16, 0.45);
+
+  --scrollbar-thumb: rgba(244, 246, 250, 0.22);
+  --scrollbar-track: transparent;
+
+  accent-color: #f4f6fa;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  /* Keep transparent so macOS NSVisualEffectView native frosted glass renders cleanly underneath */
+  background: transparent;
+  color: var(--text-primary);
+  user-select: none;
+}
+
+.selectable {
+  user-select: text;
+}
+
+.wails-drag {
+  --wails-draggable: drag;
+}
+
+.wails-nodrag {
+  --wails-draggable: no-drag;
+}
+
+/* Layer 0 atmosphere tint over native macOS NSVisualEffectView */
+.aera-glass-shell {
+  position: relative;
+  background: var(--bg-glass-tint);
+  transition: background 600ms ease;
+}
+
+.aera-glass-shell[data-weather="mist"] {
+  background: linear-gradient(180deg, rgba(32, 44, 68, 0.48) 0%, rgba(19, 26, 43, 0.62) 100%);
+}
+
+.aera-glass-shell[data-weather="snow"] {
+  background: linear-gradient(180deg, rgba(22, 31, 52, 0.5) 0%, rgba(19, 26, 43, 0.62) 100%);
+}
+
+.aera-glass-shell[data-weather="rain"] {
+  background: linear-gradient(180deg, rgba(16, 24, 42, 0.58) 0%, rgba(15, 21, 36, 0.68) 100%);
+}
+
+.aera-glass-shell[data-weather="starry"] {
+  background: linear-gradient(180deg, rgba(15, 21, 37, 0.6) 0%, rgba(19, 26, 43, 0.68) 100%);
+}
+
+/* Layer 2 translucent frosted cards (readable over any weather particle) */
+.aera-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-card);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.aera-pill-bar {
+  background: rgba(19, 26, 43, 0.48);
+  border: 1px solid var(--border-hairline);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.aera-btn-primary {
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
+}
+
+.aera-btn-secondary {
+  background: rgba(244, 246, 250, 0.08);
+  color: var(--text-primary);
+  border: 1px solid var(--border-hairline);
+}
+
+/* Subtle dark halo behind hero text so legibility stays crisp across snow/mist/rain */
+.aera-legible {
+  text-shadow: 0 2px 14px rgba(10, 14, 26, 0.72);
+}
+
+/* Standard scrollbars with WebKit fallback (never animate scrollbar-color) */
+.aera-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+  .aera-scroll {
+    scrollbar-width: auto;
+  }
+  .aera-scroll::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  .aera-scroll::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 999px;
+  }
+  .aera-scroll::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}
+
+/* Native modal <dialog> centered cleanly (overrides Tailwind Preflight margin: 0) */
+dialog.aera-dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  height: fit-content;
+  max-height: calc(100vh - 80px);
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 24px;
+  background: rgba(19, 26, 43, 0.94);
+  color: var(--text-primary);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.62);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  max-width: 440px;
+  width: calc(100vw - 48px);
+}
+
+dialog.aera-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.aera-dialog::backdrop {
+  background: rgba(10, 14, 24, 0.58);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Native macOS WKWebView HTML switch control (Safari 17.4+) with clean accessible fallback */
+input[type="checkbox"].aera-switch {
+  accent-color: var(--c-pine);
+  margin: 0;
+  cursor: pointer;
+  transform: scale(1.08);
+}
+
+input[type="checkbox"].aera-switch:focus-visible {
+  outline: 2px solid var(--c-pine);
+  outline-offset: 3px;
+}

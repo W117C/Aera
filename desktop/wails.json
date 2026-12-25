@@ -1,0 +1,20 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "Aera",
+  "outputfilename": "Aera",
+  "frontend:install": "pnpm install",
+  "frontend:build": "pnpm run build",
+  "frontend:dev:watcher": "pnpm run dev",
+  "frontend:dev:serverUrl": "auto",
+  "author": {
+    "name": "Aera Contributors",
+    "email": ""
+  },
+  "info": {
+    "companyName": "Aera Open Source",
+    "productName": "Aera",
+    "productVersion": "0.1.0",
+    "copyright": "Copyright © 2026 Aera Contributors (GPL-3.0)",
+    "comments": "Open-source macOS cleaner, disk analyzer, deep auditor & monitor"
+  }
+}
