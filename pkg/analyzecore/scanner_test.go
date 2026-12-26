@@ -337,6 +337,19 @@ func BenchmarkGetDirectorySizeFromDuWithExcludeHomeLibrary(b *testing.B) {
 	}
 }
 
+func TestDesktopScanCoverageUsesReadableNames(t *testing.T) {
+	rows := exportEntries([]dirEntry{{State: scanComplete}, {State: scanPartial}, {State: scanUnavailable}}, false, nil)
+	for i, want := range []string{"complete", "partial", "unavailable"} {
+		if rows[i].ScanStatus != want {
+			t.Errorf("row %d status = %q, want %q", i, rows[i].ScanStatus, want)
+		}
+	}
+	out, err := ScanDirectory(context.Background(), t.TempDir(), nil)
+	if err != nil || out.ScanStatus != "complete" {
+		t.Fatalf("empty directory status = %q, err = %v", out.ScanStatus, err)
+	}
+}
+
 // A readable root must not turn an unreadable descendant into a measured zero.
 func TestScanUnreadableDescendantPreservesCoverageAndGoodCache(t *testing.T) {
 	if os.Geteuid() == 0 {

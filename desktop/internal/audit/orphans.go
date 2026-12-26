@@ -31,7 +31,7 @@ var protectedHomeEntries = map[string]bool{
 	".android": true, ".cocoapods": true, ".colima": true, ".orbstack": true, ".lima": true,
 	".conda": true, ".jupyter": true, ".ipython": true, ".matplotlib": true, ".huggingface": true, ".torch": true,
 	".ollama": true, ".vim": true, ".tmux": true, ".vscode": true, ".vscode-insiders": true,
-	".agents": true,
+	".agents":         true,
 	".python_history": true, ".node_repl_history": true, ".sqlite_history": true,
 	".netrc": true, ".hushlogin": true, ".xauthority": true,
 }
@@ -181,6 +181,9 @@ func (inv *installedInventory) addAppOwner(rawName string, meta appPlistMeta) {
 	if meta.BundleID != "" {
 		lb := strings.ToLower(strings.TrimSpace(meta.BundleID))
 		inv.bundleIDs[lb] = clean
+		if p := lookupProductByID(lb); p != nil && p.SiblingFamily != "" {
+			inv.appNames = append(inv.appNames, p.DisplayName)
+		}
 		inv.exactTokens[normalizeToken(lb)] = clean
 		parts := strings.Split(lb, ".")
 		if last := parts[len(parts)-1]; len(last) >= 3 && !genericMatchTokens[last] {
@@ -351,52 +354,38 @@ func evaluateOrphanDirFast(fullPath, name, kind string, universe *ActiveUniverse
 		}
 	}
 
-	sizeBytes, fileCount, topChildren, modTime := quickMeasureDir(fullPath, 1800)
-	ageDays := int(time.Since(modTime).Hours() / 24)
+	m := quickMeasureDir(fullPath, 1800)
+	ageDays := int(time.Since(m.modTime).Hours() / 24)
 	lowerRaw := strings.ToLower(strings.TrimPrefix(name, "."))
 	norm := normalizeToken(lowerRaw)
 
 	status := "orphaned"
 	safeToClean := false
 	evidence := "未在已安装应用或 CLI 中找到对应程序"
-	advice := "疑似已卸载软件残留，确认不用后可移入废纸篓"
+	advice := "仅凭目录名称无法确认是否已卸载，建议核对后再决定。"
 	siblingNote := ""
 
-	if fileCount == 0 {
-		status = "empty"
-		evidence = "完全空目录（0 个有效文件）且无对应已安装软件"
-		if ageDays >= 7 || modTime.IsZero() {
-			safeToClean = true
-			advice = "建议一键清理 · 确认无用的空壳目录（移入废纸篓可恢复）"
-		} else {
-			advice = "近期创建的空目录，建议观察几天再清理"
-		}
+	if m.reviewReason != "" {
+		evidence = m.reviewReason
+		advice = m.reviewReason + "，建议保留并核对。"
 	} else if sib := findSiblingMatch(norm, universe.inv.appNames); sib != "" {
 		status = "sibling"
 		siblingNote = "检测到同厂兄弟版仍在用：" + sib
 		evidence = siblingNote
 		advice = "不建议盲删 · 同厂兄弟版本共存，请核对后再决定"
-	} else {
-		knownProd := lookupKnownProduct(name)
-		hasSelfBin, hasSocket := probeDirRuntimeSignals(fullPath)
-		hasSensitiveConfig := looksSensitiveConfigDir(topChildren)
-		if knownProd != nil {
-			advice = fmt.Sprintf("未检测到已安装的 %s，属于已卸载软件残留，确认不用可移入废纸篓", knownProd.DisplayName)
-		} else if hasSelfBin {
-			advice = "目录内含可执行 bin/，大概率是活跃独立工具，不建议清理"
-		} else if hasSocket {
-			advice = "目录内含本地通信套接字 (.sock)，可能供插件使用，不建议盲删"
-		} else if ageDays <= 7 && !modTime.IsZero() {
-			advice = "近 7 天内刚被修改过，大概率仍在使用，不建议清理"
-		} else if hasSensitiveConfig {
-			advice = "目录内含配置或登录文件，确认已卸载后再移入废纸篓"
-		} else if sizeBytes >= 1024*1024 && ageDays >= 30 {
-			advice = fmt.Sprintf("已 %d 天未动且找不到对应软件，确认不用可放心移入废纸篓", ageDays)
-		} else if sizeBytes < 64*1024 || ageDays < 14 {
-			advice = "占用很小或近期有变动，可能是小工具数据，不建议盲删"
+	} else if m.fileCount == 0 {
+		status = "empty"
+		evidence = "完全空目录（0 个有效文件）且无对应已安装软件"
+		if ageDays >= 7 && !m.modTime.IsZero() {
+			safeToClean = true
+			advice = "建议一键清理 · 确认无用的空壳目录（移入废纸篓可恢复）"
 		} else {
-			advice = "未找到对应已安装软件，确认不再使用后可移入废纸篓"
+			advice = "近期创建的空目录，建议观察几天再清理"
 		}
+	} else if looksSensitiveConfigDir(m.topChildren) {
+		advice = "目录内含配置或登录文件，建议保留并核对。"
+	} else if ageDays <= 7 {
+		advice = "近 7 天内刚被修改过，大概率仍在使用，不建议清理"
 	}
 
 	return OrphanCandidate{
@@ -406,12 +395,12 @@ func evaluateOrphanDirFast(fullPath, name, kind string, universe *ActiveUniverse
 		Advice:      advice,
 		Name:        name,
 		Path:        fullPath,
-		SizeBytes:   sizeBytes,
-		FileCount:   fileCount,
-		ModTime:     formatModDate(modTime),
+		SizeBytes:   m.sizeBytes,
+		FileCount:   m.fileCount,
+		ModTime:     formatModDate(m.modTime),
 		Evidence:    evidence,
 		SiblingNote: siblingNote,
-		TopChildren: topChildren,
+		TopChildren: m.topChildren,
 	}
 }
 
@@ -455,16 +444,24 @@ func collectInstalledInventory(homeDir string, appDirs []string, includeHostBins
 		meta appPlistMeta
 	}
 	var appRefs []appRef
-	for _, dir := range appDirs {
+	var collectApps func(string, int)
+	collectApps = func(dir string, depth int) {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
-			continue
+			return
 		}
 		for _, e := range entries {
-			if strings.HasSuffix(e.Name(), ".app") {
-				appRefs = append(appRefs, appRef{name: e.Name(), path: filepath.Join(dir, e.Name())})
+			path := filepath.Join(dir, e.Name())
+			if strings.HasSuffix(strings.ToLower(e.Name()), ".app") {
+				appRefs = append(appRefs, appRef{name: e.Name(), path: path})
+			} else if depth > 0 && e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+				collectApps(path, depth-1)
 			}
 		}
+	}
+	for _, dir := range appDirs {
+		// Bound discovery to app folders without descending into app bundles.
+		collectApps(dir, 2)
 	}
 
 	// Read all .app Info.plist metadata concurrently (pure-Go XML parser, zero forks for XML plists!)
@@ -660,56 +657,62 @@ func findSiblingMatch(norm string, installedNames []string) string {
 	return ""
 }
 
-func quickMeasureDir(root string, maxEntries int) (int64, int, []string, time.Time) {
-	var totalBytes int64
-	fileCount := 0
-	var topChildren []string
-	var modTime time.Time
+type dirMeasure struct {
+	sizeBytes    int64
+	fileCount    int
+	topChildren  []string
+	modTime      time.Time
+	reviewReason string
+}
 
-	if info, err := os.Stat(root); err == nil {
-		modTime = info.ModTime()
-	}
-	if kids, err := os.ReadDir(root); err == nil {
-		for _, k := range kids {
-			if k.Name() == ".DS_Store" {
-				continue
-			}
-			if len(topChildren) < 4 {
-				topChildren = append(topChildren, k.Name())
-			}
-		}
-	}
-
+func quickMeasureDir(root string, maxEntries int) dirMeasure {
+	var m dirMeasure
 	visited := 0
-	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	incomplete := false
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
+			incomplete = true
 			return nil
 		}
 		visited++
 		if visited > maxEntries {
+			incomplete = true
 			return filepath.SkipAll
 		}
+		if p != root && filepath.Dir(p) == root && d.Name() != ".DS_Store" && len(m.topChildren) < 4 {
+			m.topChildren = append(m.topChildren, d.Name())
+		}
 		if d.Type()&os.ModeSymlink != 0 {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
+			m.reviewReason = "含符号链接，目标可能仍在使用"
 			return nil
+		}
+		info, statErr := d.Info()
+		if statErr != nil {
+			incomplete = true
+			return nil
+		}
+		if d.Name() == ".DS_Store" && info.Mode().IsRegular() {
+			return nil
+		}
+		if info.ModTime().After(m.modTime) {
+			m.modTime = info.ModTime()
 		}
 		if d.IsDir() {
 			return nil
 		}
-		if d.Name() == ".DS_Store" {
-			return nil
-		}
-		fileCount++
-		if info, statErr := d.Info(); statErr == nil {
-			totalBytes += info.Size()
-			if info.ModTime().After(modTime) {
-				modTime = info.ModTime()
-			}
+		m.fileCount++
+		m.sizeBytes += info.Size()
+		name := strings.ToLower(d.Name())
+		parent := strings.ToLower(filepath.Base(filepath.Dir(p)))
+		if info.Mode()&os.ModeSocket != 0 || strings.HasSuffix(name, ".sock") || strings.HasSuffix(name, ".socket") {
+			m.reviewReason = "含通信套接字 (.sock)，可能仍在使用"
+		} else if (parent == "bin" || parent == "sbin") && info.Mode()&0o111 != 0 {
+			m.reviewReason = "含自有程序 (bin/)，可能仍在使用"
 		}
 		return nil
 	})
-
-	return totalBytes, fileCount, topChildren, modTime
+	if err != nil || incomplete || m.modTime.IsZero() {
+		m.reviewReason = "目录未完整读取，无法确认全部内容"
+	}
+	return m
 }

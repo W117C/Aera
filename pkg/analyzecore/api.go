@@ -149,7 +149,7 @@ func ScanOverview(ctx context.Context, onProgress func(ScanProgress)) (ScanOutpu
 
 	return ScanOutput{
 		Path:       "/",
-		ScanStatus: string(entryScanState(filtered)),
+		ScanStatus: entryScanState(filtered).String(),
 		Overview:   true,
 		Entries:    exportEntries(filtered, true, insightPaths),
 		TotalSize:  overviewTotalSize(filtered),
@@ -219,7 +219,7 @@ func ScanDirectory(ctx context.Context, targetPath string, onProgress func(ScanP
 
 	return ScanOutput{
 		Path:       cleaned,
-		ScanStatus: string(result.State),
+		ScanStatus: result.State.String(),
 		Overview:   false,
 		Entries:    exportEntries(result.Entries, false, nil),
 		LargeFiles: largeFiles,
@@ -286,7 +286,7 @@ func exportEntries(entries []dirEntry, isOverview bool, insightPaths map[string]
 			Path:       e.Path,
 			Size:       e.Size,
 			IsDir:      e.IsDir,
-			ScanStatus: string(e.State),
+			ScanStatus: e.State.String(),
 			Cleanable:  e.IsDir && isCleanableDir(e.Path),
 		}
 		if isOverview && insightPaths != nil {

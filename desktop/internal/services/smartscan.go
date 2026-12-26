@@ -21,11 +21,31 @@ type SmartScanProgress struct {
 type SmartScanResult struct {
 	CompletedAt  string                  `json:"completed_at"`
 	DurationMs   int64                   `json:"duration_ms"`
+	ScanStatus   string                  `json:"scan_status"`
 	Status       statuscore.StreamUpdate `json:"status"`
 	Clean        CleanScanResult         `json:"clean"`
 	DiskOverview analyzecore.ScanOutput  `json:"disk_overview"`
 	CleanError   string                  `json:"clean_error,omitempty"`
 	DiskError    string                  `json:"disk_error,omitempty"`
+}
+
+func (r SmartScanResult) outcome() string {
+	disk := r.DiskOverview
+	diskComplete := r.DiskError == "" && disk.ScanStatus == "complete"
+	if r.CleanError != "" || (r.Clean.Partial && r.Clean.TotalItems == 0 && !diskComplete) {
+		if r.DiskError == "" {
+			for _, entry := range disk.Entries {
+				if entry.ScanStatus == "complete" || entry.ScanStatus == "partial" {
+					return "partial"
+				}
+			}
+		}
+		return "failed"
+	}
+	if r.Clean.Partial || !diskComplete || r.Status.Error != "" {
+		return "partial"
+	}
+	return "complete"
 }
 
 // SmartScanService orchestrates a safe read-only machine checkup for Aera's Home screen.
@@ -228,7 +248,7 @@ func (s *SmartScanService) Run(parent context.Context) (SmartScanResult, error) 
 		purgeDone = true
 		instDone = true
 		progMu.Unlock()
-		emitProgress("disk", 70, "缓存扫描完成，正在汇总存储分布")
+		emitProgress("disk", 70, "正在汇总存储分布")
 	}()
 
 	go func() {
@@ -244,7 +264,7 @@ func (s *SmartScanService) Run(parent context.Context) (SmartScanResult, error) 
 		progMu.Lock()
 		diskRatio = 1.0
 		progMu.Unlock()
-		emitProgress("clean", 0, "存储分布测算完成")
+		emitProgress("clean", 0, "正在汇总体检结果")
 	}()
 
 	wg.Wait()
@@ -255,15 +275,26 @@ func (s *SmartScanService) Run(parent context.Context) (SmartScanResult, error) 
 	if snap, err := s.status.Latest(); err == nil {
 		res.Status = snap
 	}
+	if err := ctx.Err(); err != nil {
+		return SmartScanResult{}, err
+	}
 
 	res.CompletedAt = time.Now().Format(time.RFC3339)
 	res.DurationMs = time.Since(start).Milliseconds()
+	res.ScanStatus = res.outcome()
 
+	level, message := "success", "体检完成"
+	switch res.ScanStatus {
+	case "partial":
+		level, message = "warn", "部分扫描未完成"
+	case "failed":
+		level, message = "error", "扫描失败"
+	}
 	s.hub.Emit("aera:smartscan:progress", SmartScanProgress{
 		Stage:   "done",
 		Percent: 100,
-		Detail:  "全盘体检完成",
+		Detail:  message,
 	})
-	s.hub.Log("smartscan", "success", fmt.Sprintf("全盘安全体检完成（%dms）", res.DurationMs))
+	s.hub.Log("smartscan", level, fmt.Sprintf("%s（%dms）", message, res.DurationMs))
 	return res, nil
 }

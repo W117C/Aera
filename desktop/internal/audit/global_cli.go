@@ -81,7 +81,7 @@ func ScanGlobalCLIs(ctx context.Context, homeDir string) []GlobalCLITool {
 
 			t := &tools[idx]
 			if t.Manager != "local_bin" && t.Path != "" {
-				t.SizeBytes, _, _, _ = quickMeasureDir(t.Path, 800)
+				t.SizeBytes = quickMeasureDir(t.Path, 800).sizeBytes
 			}
 			base := t.Name
 			if slash := strings.LastIndex(base, "/"); slash >= 0 {
@@ -92,9 +92,8 @@ func ScanGlobalCLIs(ctx context.Context, homeDir string) []GlobalCLITool {
 				filepath.Join(homeDir, "."+strings.TrimSuffix(base, "-cli")),
 			} {
 				if info, err := os.Stat(cand); err == nil && info.IsDir() {
-					sz, _, _, _ := quickMeasureDir(cand, 600)
 					t.LinkedDotdir = cand
-					t.LinkedBytes = sz
+					t.LinkedBytes = quickMeasureDir(cand, 600).sizeBytes
 					break
 				}
 			}

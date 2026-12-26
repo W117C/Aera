@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -107,17 +108,20 @@ func (s *CleanService) Scan(parent context.Context, includeSystem bool) (CleanSc
 	ctx, done := s.hub.StartTask(parent, "clean")
 	defer done()
 
+	// The bridges reuse numeric item IDs on each scan.
+	s.mu.Lock()
+	s.lastScan, s.lastRaw = nil, nil
+	s.mu.Unlock()
+
 	start := time.Now()
 	s.hub.Log("clean", "info", "开始统一只读扫描（系统缓存 + 项目产物 + 安装包）")
 
 	cleanArgs := []string{"scan"}
-	authorizedSystem := false
 	if includeSystem {
 		ok, err := macos.EnsureSudoSession(ctx, "Aera 需要管理员权限以预览系统级缓存和孤立系统服务。")
 		if err != nil {
 			s.hub.Log("clean", "warn", fmt.Sprintf("管理员授权异常: %v，将仅扫描用户级项目", err))
 		} else if ok {
-			authorizedSystem = true
 			cleanArgs = append(cleanArgs, "--include-system")
 		} else {
 			s.hub.Log("clean", "warn", "已取消管理员授权，跳过系统级扫描")
@@ -125,153 +129,89 @@ func (s *CleanService) Scan(parent context.Context, includeSystem bool) (CleanSc
 	}
 
 	var (
-		mu             sync.Mutex
-		allItems       []CleanItem
-		cleanPartial   bool
-		systemIncluded bool
-		cleanErr       error
-		wg             sync.WaitGroup
+		mu                      sync.Mutex
+		allItems                []CleanItem
+		partial, systemIncluded bool
+		scanErrors              []error
+		wg                      sync.WaitGroup
 	)
-
-	// 1. Mole Clean dry-run scan
-	wg.Add(1)
-	go func() {
+	scan := func(source string, args []string, timeout time.Duration) {
 		defer wg.Done()
-		var localItems []CleanItem
+		defer s.hub.Emit("aera:clean:progress", CleanProgressEvent{Phase: "scan", Source: source, Done: true})
+		var items []CleanItem
 		var summary struct {
 			Partial        bool `json:"partial"`
 			SystemIncluded bool `json:"system_included"`
+			TotalItems     int  `json:"total_items"`
+			ExitCode       *int `json:"exit_code"`
 		}
+		var invalidItem, unknownSize bool
 		err := s.runner.Run(ctx, runner.RunOptions{
-			TaskID:  "clean-scan",
-			Module:  "clean",
-			Script:  "clean_bridge.sh",
-			Args:    cleanArgs,
-			Timeout: 6 * time.Minute,
-			OnLog:   s.hub.AppendLog,
+			TaskID: source + "-scan", Module: source, Script: source + "_bridge.sh",
+			Args: args, Timeout: timeout, OnLog: s.hub.AppendLog,
 			OnEvent: func(ev runner.BridgeEvent) {
 				switch ev.Type {
 				case "section":
 					var sec struct {
-						Index int    `json:"index"`
-						Name  string `json:"name"`
+						Index int
+						Name  string
 					}
 					if json.Unmarshal(ev.Data, &sec) == nil {
 						s.hub.Emit("aera:clean:progress", CleanProgressEvent{
-							Phase:   "scan",
-							Source:  "clean",
-							Index:   sec.Index,
-							Section: sec.Name,
+							Phase: "scan", Source: source, Index: sec.Index, Section: sec.Name,
 						})
 					}
 				case "item":
 					var item CleanItem
-					if json.Unmarshal(ev.Data, &item) == nil {
-						item.Source = "clean"
-						// System sudo items default unchecked per Stage 1 approved rule.
-						if item.RequiresSudo {
-							item.DefaultSelected = false
-						}
-						localItems = append(localItems, item)
+					if json.Unmarshal(ev.Data, &item) != nil || item.ID == "" || item.Path == "" {
+						invalidItem = true
+						return
 					}
+					item.Source = source
+					if item.RequiresSudo || source == "installer" || !item.SizeKnown {
+						item.DefaultSelected = false
+					}
+					unknownSize = unknownSize || !item.SizeKnown
+					items = append(items, item)
 				case "summary":
-					_ = json.Unmarshal(ev.Data, &summary)
-				}
-			},
-		})
-		mu.Lock()
-		cleanErr = err
-		cleanPartial = summary.Partial
-		systemIncluded = summary.SystemIncluded
-		allItems = append(allItems, localItems...)
-		mu.Unlock()
-		s.hub.Emit("aera:clean:progress", CleanProgressEvent{
-			Phase:  "scan",
-			Source: "clean",
-			Done:   true,
-		})
-	}()
-
-	// 2. Mole Purge dry-run scan (Project build artifacts)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		defer s.hub.Emit("aera:clean:progress", CleanProgressEvent{
-			Phase:  "scan",
-			Source: "purge",
-			Done:   true,
-		})
-		var localItems []CleanItem
-		err := s.runner.Run(ctx, runner.RunOptions{
-			TaskID:  "purge-scan",
-			Module:  "purge",
-			Script:  "purge_bridge.sh",
-			Args:    []string{"scan"},
-			Timeout: 3 * time.Minute,
-			OnLog:   s.hub.AppendLog,
-			OnEvent: func(ev runner.BridgeEvent) {
-				if ev.Type == "item" {
-					var item CleanItem
-					if json.Unmarshal(ev.Data, &item) == nil {
-						item.Source = "purge"
-						localItems = append(localItems, item)
+					if json.Unmarshal(ev.Data, &summary) != nil {
+						summary.ExitCode = nil
 					}
 				}
 			},
 		})
+		// An exit code of zero alone does not establish a completed scan.
+		if err == nil {
+			switch {
+			case summary.ExitCode == nil || invalidItem || (summary.TotalItems > 0 && len(items) == 0):
+				err = fmt.Errorf("%s 扫描结果不完整", source)
+			case *summary.ExitCode != 0:
+				err = fmt.Errorf("%s 扫描失败（退出码 %d）", source, *summary.ExitCode)
+			}
+		}
 		if err != nil {
-			s.hub.Log("purge", "warn", fmt.Sprintf("项目产物扫描跳过: %v", err))
-			return
+			s.hub.Log(source, "warn", err.Error())
 		}
 		mu.Lock()
-		allItems = append(allItems, localItems...)
-		mu.Unlock()
-	}()
-
-	// 3. Mole Installer scan (.dmg / .pkg / .iso / .xip / installer .zip)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		defer s.hub.Emit("aera:clean:progress", CleanProgressEvent{
-			Phase:  "scan",
-			Source: "installer",
-			Done:   true,
-		})
-		var localItems []CleanItem
-		err := s.runner.Run(ctx, runner.RunOptions{
-			TaskID:  "installer-scan",
-			Module:  "installer",
-			Script:  "installer_bridge.sh",
-			Args:    []string{"scan"},
-			Timeout: 2 * time.Minute,
-			OnLog:   s.hub.AppendLog,
-			OnEvent: func(ev runner.BridgeEvent) {
-				if ev.Type == "item" {
-					var item CleanItem
-					if json.Unmarshal(ev.Data, &item) == nil {
-						item.Source = "installer"
-						item.DefaultSelected = false // Installers default unchecked per approved rule.
-						localItems = append(localItems, item)
-					}
-				}
-			},
-		})
+		defer mu.Unlock()
 		if err != nil {
-			s.hub.Log("installer", "warn", fmt.Sprintf("安装包扫描跳过: %v", err))
+			scanErrors = append(scanErrors, err)
 			return
 		}
-		mu.Lock()
-		allItems = append(allItems, localItems...)
-		mu.Unlock()
-	}()
-
+		partial = partial || summary.Partial || unknownSize
+		systemIncluded = systemIncluded || summary.SystemIncluded
+		allItems = append(allItems, items...)
+	}
+	wg.Add(3)
+	go scan("clean", cleanArgs, 6*time.Minute)
+	go scan("purge", []string{"scan"}, 3*time.Minute)
+	go scan("installer", []string{"scan"}, 2*time.Minute)
 	wg.Wait()
 	if err := ctx.Err(); err != nil {
 		return CleanScanResult{}, err
 	}
-	if cleanErr != nil && len(allItems) == 0 {
-		s.hub.Log("clean", "error", fmt.Sprintf("扫描失败: %v", cleanErr))
-		return CleanScanResult{}, cleanErr
+	if len(scanErrors) == 3 {
+		return CleanScanResult{}, errors.Join(scanErrors...)
 	}
 
 	categories, totalBytes, totalItems := ClassifyUnifiedItems(allItems, true)
@@ -280,18 +220,26 @@ func (s *CleanService) Scan(parent context.Context, includeSystem bool) (CleanSc
 		TotalBytes:     totalBytes,
 		TotalItems:     totalItems,
 		CategoryCount:  len(categories),
-		Partial:        cleanPartial,
-		SystemIncluded: systemIncluded || authorizedSystem,
+		Partial:        partial || len(scanErrors) > 0 || (includeSystem && !systemIncluded),
+		SystemIncluded: systemIncluded,
 		DurationMs:     time.Since(start).Milliseconds(),
 	}
 
 	s.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		s.mu.Unlock()
+		return CleanScanResult{}, err
+	}
 	cp := result
 	s.lastScan = &cp
 	s.lastRaw = append([]CleanItem(nil), allItems...)
 	s.mu.Unlock()
 
-	s.hub.Log("clean", "success", fmt.Sprintf("扫描完成（%dms）：%d 个分类，%d 项可释放", result.DurationMs, len(categories), totalItems))
+	if result.Partial {
+		s.hub.Log("clean", "warn", fmt.Sprintf("部分扫描未完成，已找到 %d 项", totalItems))
+	} else {
+		s.hub.Log("clean", "success", fmt.Sprintf("扫描完成（%dms）：%d 个分类，%d 项可释放", result.DurationMs, len(categories), totalItems))
+	}
 	return result, nil
 }
 

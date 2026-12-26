@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aera-app/aera/desktop/internal/audit"
 	"github.com/aera-app/aera/desktop/internal/macos"
 	"github.com/tw93/mole/pkg/analyzecore"
 )
@@ -98,6 +99,31 @@ type procMetric struct {
 
 type launchJobInfo struct {
 	pid int
+}
+
+func (p rawLaunchPlist) target(name string) (string, string) {
+	label := strings.TrimSpace(p.Label)
+	if label == "" {
+		label = strings.TrimSuffix(name, ".plist")
+	}
+	exe := strings.TrimSpace(p.Program)
+	if exe == "" && len(p.ProgramArguments) > 0 {
+		exe = strings.TrimSpace(p.ProgramArguments[0])
+	}
+	return label, exe
+}
+
+func missingStartupReason(label, exe string, jobs map[string]launchJobInfo) string {
+	if _, loaded := jobs[label]; jobs == nil || loaded {
+		return ""
+	}
+	if exe == "" {
+		return "空壳配置文件（无有效启动程序）"
+	}
+	if audit.MissingLocalTarget(exe) {
+		return "目标程序已卸载或路径缺失"
+	}
+	return ""
 }
 
 // Scan discovers user/system LaunchAgents, LaunchDaemons, and active third-party background agents,
@@ -289,40 +315,12 @@ func (s *StartupService) scanFromDirs(
 			fullPath := filepath.Join(sp.dir, name)
 			parsed, parseErr := readLaunchPlistJSON(ctx, fullPath)
 
-			label := strings.TrimSuffix(name, ".plist")
-			if parseErr == nil && strings.TrimSpace(parsed.Label) != "" {
-				label = strings.TrimSpace(parsed.Label)
-			}
+			label, exe := parsed.target(name)
 			if shouldSkipSystemLabel(label) {
 				continue
 			}
 
-			exe := ""
-			cmdLine := ""
-			if parseErr == nil {
-				exe = strings.TrimSpace(parsed.Program)
-				if len(parsed.ProgramArguments) > 0 {
-					if exe == "" {
-						exe = strings.TrimSpace(parsed.ProgramArguments[0])
-					}
-					cmdLine = strings.Join(parsed.ProgramArguments, " ")
-				}
-			}
-
-			isZombie := false
-			zombieReason := ""
-			if parseErr != nil {
-				isZombie = true
-				zombieReason = "配置文件损坏或无法解析"
-			} else if exe == "" {
-				isZombie = true
-				zombieReason = "空壳配置文件（无有效启动程序）"
-			} else if strings.HasPrefix(exe, "/") {
-				if _, statErr := os.Stat(exe); os.IsNotExist(statErr) {
-					isZombie = true
-					zombieReason = "目标程序已卸载或路径缺失"
-				}
-			}
+			cmdLine := strings.Join(parsed.ProgramArguments, " ")
 
 			// Determine live PID / process-tree RAM & CPU
 			pid := 0
@@ -340,6 +338,12 @@ func (s *StartupService) scanFromDirs(
 			if pid > 0 {
 				memBytes, cpuPct, pCount = aggregateTreeMetrics(pid, procs, childrenMap)
 			}
+
+			zombieReason := ""
+			if parseErr == nil && pid == 0 && ent.Type().IsRegular() {
+				zombieReason = missingStartupReason(label, exe, jobs)
+			}
+			isZombie := zombieReason != ""
 
 			// Effective enabled state: check launchd override map first, then plist Disabled key.
 			disabled := false
@@ -387,7 +391,7 @@ func (s *StartupService) scanFromDirs(
 				IsZombie:      isZombie,
 				ZombieReason:  zombieReason,
 				RequiresSudo:  sp.needSudo,
-				CanToggle:     !isZombie && !isAera,
+				CanToggle:     parseErr == nil && !isZombie && !isAera,
 				CanTrash:      isZombie && !sp.needSudo,
 				IsAeraSelf:    isAera,
 			})
@@ -465,23 +469,23 @@ func (s *StartupService) TrashZombie(parent context.Context, item StartupItem) (
 	home, _ := os.UserHomeDir()
 	userAgentsDir := filepath.Clean(filepath.Join(home, "Library", "LaunchAgents"))
 	cleanPath := filepath.Clean(item.PlistPath)
-	if !item.IsZombie || item.RequiresSudo || cleanPath == "" || !strings.HasPrefix(cleanPath, userAgentsDir+string(filepath.Separator)) || !strings.HasSuffix(cleanPath, ".plist") {
+	if home == "" || !item.IsZombie || item.RequiresSudo || filepath.Dir(cleanPath) != userAgentsDir || !strings.HasSuffix(cleanPath, ".plist") {
 		return StartupActionResult{}, fmt.Errorf("仅支持将用户级僵尸自启项移入废纸篓")
 	}
 
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
-	uid := strconv.Itoa(os.Getuid())
-	if item.Label != "" {
-		_ = exec.CommandContext(ctx, "/bin/launchctl", "disable", "gui/"+uid+"/"+item.Label).Run()
+	info, err := os.Lstat(cleanPath)
+	if err != nil || !info.Mode().IsRegular() {
+		return StartupActionResult{}, fmt.Errorf("无法核实自启配置，请重新扫描")
 	}
-	_ = exec.CommandContext(ctx, "/bin/launchctl", "bootout", "gui/"+uid, cleanPath).Run()
-
-	var sz int64
-	if info, err := os.Stat(cleanPath); err == nil {
-		sz = info.Size()
+	parsed, err := readLaunchPlistJSON(ctx, cleanPath)
+	label, exe := parsed.target(filepath.Base(cleanPath))
+	if err != nil || label != item.Label || exe != item.Executable || shouldSkipSystemLabel(label) ||
+		missingStartupReason(label, exe, collectLaunchctlJobs(ctx)) == "" || ctx.Err() != nil {
+		return StartupActionResult{}, fmt.Errorf("自启项状态已变化或无法核实，请重新扫描")
 	}
-	res := analyzecore.TrashPaths([]string{cleanPath}, map[string]int64{cleanPath: sz})
+	res := analyzecore.TrashPaths([]string{cleanPath}, map[string]int64{cleanPath: info.Size()})
 	if len(res.RemovedPaths) == 0 {
 		reason := res.Failed[cleanPath]
 		if reason == "" {
@@ -598,8 +602,8 @@ func collectLaunchctlJobs(ctx context.Context) map[string]launchJobInfo {
 	tctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	raw, err := exec.CommandContext(tctx, "/bin/launchctl", "list").Output()
-	if err != nil {
-		return out
+	if err != nil || len(raw) == 0 {
+		return nil
 	}
 	for _, line := range strings.Split(string(raw), "\n") {
 		fields := strings.Fields(line)
@@ -610,7 +614,7 @@ func collectLaunchctlJobs(ctx context.Context) map[string]launchJobInfo {
 		if fields[0] != "-" {
 			pid, _ = strconv.Atoi(fields[0])
 		}
-		out[fields[2]] = launchJobInfo{pid: pid}
+		out[strings.Join(fields[2:], " ")] = launchJobInfo{pid: pid}
 	}
 	return out
 }

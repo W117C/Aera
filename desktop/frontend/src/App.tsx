@@ -94,6 +94,7 @@ export function App() {
   const [smartScanning, setSmartScanning] = useState(false);
   const [smartProgress, setSmartProgress] = useState<{ stage: string; percent: number; detail: string } | null>(null);
   const [smartResult, setSmartResult] = useState<services.SmartScanResult | null>(null);
+  const [smartError, setSmartError] = useState<'failed' | 'canceled' | null>(null);
 
   const [cleanResult, setCleanResult] = useState<services.CleanScanResult | null>(null);
   const [cleanScanning, setCleanScanning] = useState(false);
@@ -344,22 +345,30 @@ export function App() {
       if (volumes.length === 0) {
         void ListMountedVolumes().then((v) => setVolumes(v ?? [])).catch(() => {});
       }
-      if (!diskOutput && !diskScanning) void handleScanOverview();
+      if (!diskOutput && !diskScanning && !smartScanning) void handleScanOverview();
     }
     if (route === 'history') void refreshHistory();
     if (route === 'settings') void refreshWhitelist();
-  }, [route, volumes.length, diskOutput, diskScanning, handleScanOverview, refreshHistory, refreshWhitelist]);
+  }, [route, volumes.length, diskOutput, diskScanning, smartScanning, handleScanOverview, refreshHistory, refreshWhitelist]);
 
   const handleSmartScan = async () => {
     setSmartScanning(true);
+    setSmartResult(null);
+    setSmartError(null);
+    setDiskOutput(null);
+    setDiskProgress(null);
+    setCleanResult(null);
+    setCleanExecResult(null);
+    setCleanProgressSection('');
+    setCleanStageDone({ clean: false, purge: false, installer: false });
     setSmartProgress({ stage: 'status', percent: 12, detail: '' });
     try {
       const res = await RunSmartScan();
       setSmartResult(res);
-      if (res.clean?.categories) setCleanResult(res.clean);
-      if (res.disk_overview?.entries) setDiskOutput(res.disk_overview);
-    } catch {
-      /* canceled */
+      if (!res.clean_error && res.clean?.categories) setCleanResult(res.clean);
+      if (!res.disk_error && res.disk_overview?.entries) setDiskOutput(res.disk_overview);
+    } catch (err) {
+      setSmartError(String(err).includes('context canceled') ? 'canceled' : 'failed');
     } finally {
       setSmartScanning(false);
     }
@@ -367,6 +376,9 @@ export function App() {
 
   const handleScanClean = async (includeSystem: boolean) => {
     setCleanScanning(true);
+    setSmartResult(null);
+    setSmartError(null);
+    setCleanResult(null);
     setCleanExecResult(null);
     setCleanProgressSection('');
     setCleanStageDone({ clean: false, purge: false, installer: false });
@@ -391,6 +403,8 @@ export function App() {
       const execRes = await ExecuteClean(selectedIDs, includeSystem, moveToTrash, dryRun);
       setCleanExecResult(execRes);
       if (!dryRun) {
+        setSmartResult(null);
+        setCleanResult(null);
         setCleanResult(await ScanClean(includeSystem));
       }
     } catch {
@@ -454,6 +468,8 @@ export function App() {
                   weather={activeWeather}
                   status={status}
                   scanning={smartScanning}
+                  scanBusy={cleanScanning || cleanExecuting || diskScanning}
+                  scanError={smartError}
                   progress={smartProgress}
                   result={smartResult}
                   onStartScan={handleSmartScan}
@@ -481,13 +497,13 @@ export function App() {
                   healthScore={status?.snapshot?.health_score ?? 95}
                   homeDir={homeDir}
                   scanResult={cleanResult}
-                  scanning={cleanScanning}
+                  scanning={cleanScanning || smartScanning}
                   executing={cleanExecuting}
                   progressSection={cleanProgressSection}
                   stageDone={cleanStageDone}
                   lastExecResult={cleanExecResult}
                   onScan={handleScanClean}
-                  onCancel={() => void CancelTask('clean')}
+                  onCancel={() => void CancelTask(smartScanning ? 'smartscan' : 'clean')}
                   onPrecheck={(ids) => PrecheckCleanSelection(ids)}
                   onExecute={handleExecuteClean}
                   onOpenTrash={() => void OpenTrash()}
@@ -508,7 +524,7 @@ export function App() {
                   viewMode={(preferences.disk_view_mode as 'sunburst' | 'treemap' | 'list') || 'treemap'}
                   output={diskOutput}
                   volumes={volumes}
-                  scanning={diskScanning}
+                  scanning={diskScanning || smartScanning}
                   progress={diskProgress}
                   onChangeViewMode={(m) =>
                     void handleSavePrefs(prefs.Preferences.createFrom({ ...preferences, disk_view_mode: m }))
@@ -517,7 +533,7 @@ export function App() {
                   onScanDirectory={handleScanDirectory}
                   onRefreshOverview={handleRefreshOverview}
                   onRefreshDirectory={handleRefreshDirectory}
-                  onCancel={() => void CancelTask('analyze')}
+                  onCancel={() => void CancelTask(smartScanning ? 'smartscan' : 'analyze')}
                   onReveal={(p) => void RevealInFinder(p)}
                   onTrash={handleTrashDisk}
                 />

@@ -21,6 +21,45 @@ type launchPlist struct {
 	RunAtLoad        bool     `json:"RunAtLoad"`
 }
 
+// A missing parent can be a dangling link to an unmounted drive.
+func MissingLocalTarget(path string) bool {
+	if !filepath.IsAbs(path) || strings.HasPrefix(strings.ToLower(filepath.Clean(path)), "/volumes/") {
+		return false
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		return false
+	}
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+		info, err := os.Lstat(dir)
+		if err == nil {
+			return info.IsDir()
+		}
+		if !os.IsNotExist(err) || dir == "/" {
+			return false
+		}
+	}
+}
+
+func (p launchPlist) executable() string {
+	if p.Program == "" && len(p.ProgramArguments) > 0 {
+		return p.ProgramArguments[0]
+	}
+	return p.Program
+}
+
+func (p launchPlist) missingTargetRisk(loaded map[string]bool) (bool, string) {
+	switch {
+	case loaded[p.Label]:
+		return false, "系统仍加载此自启项，建议保留并核对程序路径。"
+	case loaded == nil || p.Label == "":
+		return false, "无法确认自启项是否仍在加载，请稍后重新扫描。"
+	case !MissingLocalTarget(p.executable()):
+		return false, "目标可能位于外接磁盘或链接中，请检查路径后重新扫描。"
+	default:
+		return true, "未找到自启项指向的程序。"
+	}
+}
+
 // ScanPersistence inspects LaunchAgents, LaunchDaemons, third-party HAL audio drivers,
 // and orphan pkgutil receipts strictly read-only.
 func ScanPersistence(ctx context.Context, homeDir string) []PersistenceItem {
@@ -51,7 +90,7 @@ func ScanPersistence(ctx context.Context, homeDir string) []PersistenceItem {
 		}
 		for _, ent := range entries {
 			name := ent.Name()
-			if !strings.HasSuffix(name, ".plist") || strings.HasPrefix(strings.ToLower(name), "com.apple.") {
+			if ent.Type()&os.ModeSymlink != 0 || !strings.HasSuffix(name, ".plist") || strings.HasPrefix(strings.ToLower(name), "com.apple.") {
 				continue
 			}
 			fullPath := filepath.Join(ld.dir, name)
@@ -63,13 +102,10 @@ func ScanPersistence(ctx context.Context, homeDir string) []PersistenceItem {
 			if label == "" {
 				label = strings.TrimSuffix(name, ".plist")
 			}
-			exe := parsed.Program
-			if exe == "" && len(parsed.ProgramArguments) > 0 {
-				exe = parsed.ProgramArguments[0]
-			}
+			exe := parsed.executable()
 			missing := false
 			if exe != "" && strings.HasPrefix(exe, "/") {
-				if _, statErr := os.Stat(exe); os.IsNotExist(statErr) {
+				if _, statErr := os.Lstat(exe); os.IsNotExist(statErr) {
 					missing = true
 				}
 			}
@@ -81,8 +117,9 @@ func ScanPersistence(ctx context.Context, homeDir string) []PersistenceItem {
 			}
 
 			risk := "常规登录自启项"
+			safe := false
 			if missing {
-				risk = "目标可执行文件已缺失（尸体残留自启项）"
+				safe, risk = parsed.missingTargetRisk(loadedLabels)
 			} else if keepAlive && parsed.StartInterval > 0 {
 				risk = fmt.Sprintf("常驻保活 + 每 %ds 周期拉起（警惕静默复活）", parsed.StartInterval)
 			} else if keepAlive {
@@ -95,7 +132,7 @@ func ScanPersistence(ctx context.Context, homeDir string) []PersistenceItem {
 			items = append(items, PersistenceItem{
 				ID:            fmt.Sprintf("persist-%d", seq),
 				Kind:          ld.kind,
-				SafeToClean:   missing && !ld.needSudo,
+				SafeToClean:   safe && !ld.needSudo,
 				Label:         label,
 				Path:          fullPath,
 				Executable:    exe,
@@ -120,7 +157,7 @@ func ScanPersistence(ctx context.Context, homeDir string) []PersistenceItem {
 				continue
 			}
 			fullPath := filepath.Join(halDir, name)
-			sz, _, _, _ := quickMeasureDir(fullPath, 800)
+			sz := quickMeasureDir(fullPath, 800).sizeBytes
 			seq++
 			items = append(items, PersistenceItem{
 				ID:           fmt.Sprintf("hal-%d", seq),
@@ -185,13 +222,13 @@ func listLoadedLaunchLabels(ctx context.Context) map[string]bool {
 	tctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	raw, err := exec.CommandContext(tctx, "/bin/launchctl", "list").Output()
-	if err != nil {
-		return out
+	if err != nil || len(raw) == 0 {
+		return nil
 	}
 	for _, line := range strings.Split(string(raw), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) >= 3 && fields[2] != "Label" {
-			out[fields[2]] = true
+			out[strings.Join(fields[2:], " ")] = true
 		}
 	}
 	return out

@@ -208,6 +208,8 @@ export const CleanPage: React.FC<CleanPageProps> = ({
   };
 
   const busy = scanning || executing;
+  const scanSize = (bytes: number, items: number) =>
+    bytes === 0 && items > 0 ? dict.clean.sizeUnknown : formatBytes(bytes);
   const cornerMascotState: MascotState = busy ? 'scanning' : lastExecResult ? 'done' : 'idle';
 
   return (
@@ -220,7 +222,7 @@ export const CleanPage: React.FC<CleanPageProps> = ({
               {dict.clean.reclaimableTotal}
             </div>
             <div className="mt-0.5 text-2xl font-semibold tracking-tight tabular-nums">
-              {scanResult ? formatBytes(scanResult.total_bytes) : '—'}
+              {scanResult ? scanSize(scanResult.total_bytes, scanResult.total_items) : '—'}
             </div>
           </div>
 
@@ -232,7 +234,7 @@ export const CleanPage: React.FC<CleanPageProps> = ({
             </div>
             <div className="mt-0.5 flex items-baseline gap-2 tabular-nums">
               <span className="text-xl font-semibold" style={{ color: 'var(--status-ok)' }}>
-                {scanResult ? formatBytes(stats.selectedBytes) : '—'}
+                {scanResult ? scanSize(stats.selectedBytes, stats.selectedCount) : '—'}
               </span>
               {scanResult && (
                 <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
@@ -278,7 +280,7 @@ export const CleanPage: React.FC<CleanPageProps> = ({
                 }}
                 className="aera-btn-primary cursor-pointer rounded-full px-6 py-2.5 text-xs font-semibold tabular-nums transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-35"
               >
-                {moveToTrash ? '移入废纸篓' : dict.clean.cleanButton}（{formatBytes(stats.selectedBytes)}）
+                {moveToTrash ? '移入废纸篓' : dict.clean.cleanButton}（{scanSize(stats.selectedBytes, stats.selectedCount)}）
               </button>
             </div>
           ) : (
@@ -381,6 +383,11 @@ export const CleanPage: React.FC<CleanPageProps> = ({
       </div>
 
       {/* Inline feedback banners */}
+      {!busy && scanResult?.partial && scanResult.categories.length > 0 && (
+        <div role="status" className="text-center text-xs" style={{ color: 'var(--status-warn)' }}>
+          {dict.home.partial}
+        </div>
+      )}
       {toastMsg && (
         <div
           className="flex items-center gap-2 rounded-2xl px-4 py-2 text-xs font-medium"
@@ -527,8 +534,8 @@ export const CleanPage: React.FC<CleanPageProps> = ({
 
       {!busy && scanResult && scanResult.categories.length === 0 && (
         <div className="aera-card flex flex-1 flex-col items-center justify-center rounded-3xl p-8 text-center">
-          <div className="text-sm font-semibold" style={{ color: 'var(--status-ok)' }}>
-            {dict.clean.spotless}
+          <div role="status" className="text-sm font-semibold" style={{ color: scanResult.partial ? 'var(--status-warn)' : 'var(--status-ok)' }}>
+            {scanResult.partial ? dict.home.partial : dict.home.cleanState}
           </div>
         </div>
       )}
@@ -599,7 +606,7 @@ export const CleanPage: React.FC<CleanPageProps> = ({
                     onClick={() => toggleSet(setExpandedCats, cat.id)}
                     className="flex shrink-0 cursor-pointer items-center gap-2"
                   >
-                    <span className="text-sm font-semibold tabular-nums">{formatBytes(cat.total_bytes)}</span>
+                    <span className="text-sm font-semibold tabular-nums">{scanSize(cat.total_bytes, cat.item_count)}</span>
                     {catOpen ? (
                       <ChevronDown className="h-4 w-4" style={{ color: 'var(--text-muted)' }} />
                     ) : (
@@ -684,7 +691,7 @@ export const CleanPage: React.FC<CleanPageProps> = ({
                               style={{ color: 'var(--text-secondary)' }}
                             >
                               <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                                {formatBytes(app.total_bytes)}
+                                {scanSize(app.total_bytes, app.item_count)}
                               </span>
                               {appOpen ? (
                                 <ChevronDown className="h-3.5 w-3.5" style={{ color: 'var(--text-muted)' }} />
@@ -789,8 +796,8 @@ export const CleanPage: React.FC<CleanPageProps> = ({
         }
         statsLabel={
           precheck
-            ? `通过五重安全校验 ${precheck.safe_count} 项 · ${formatBytes(precheck.safe_bytes)}`
-            : `${stats.selectedCount} ${dict.clean.items} · ${formatBytes(stats.selectedBytes)}`
+            ? `通过五重安全校验 ${precheck.safe_count} 项 · ${scanSize(precheck.safe_bytes, precheck.safe_count)}`
+            : `${stats.selectedCount} ${dict.clean.items} · ${scanSize(stats.selectedBytes, stats.selectedCount)}`
         }
         note={
           [

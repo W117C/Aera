@@ -596,9 +596,6 @@ export const DeepAuditWorkbench: React.FC<DeepAuditProps> = ({
       return { label: lang === 'zh-CN' ? '空目录' : 'Empty', color: 'var(--status-ok)', bg: 'var(--status-ok-bg)' };
     }
     if (o.status === 'orphaned') {
-      if (o.advice?.includes('已卸载软件残留')) {
-        return { label: lang === 'zh-CN' ? '已卸载 · 建议清理' : 'Uninstalled', color: 'var(--status-ok)', bg: 'var(--status-ok-bg)' };
-      }
       if (o.advice?.includes('近 7 天') || o.advice?.includes('bin/') || o.advice?.includes('.sock')) {
         return { label: lang === 'zh-CN' ? '疑似活跃 · 谨慎' : 'Likely Active', color: 'var(--status-danger)', bg: 'var(--status-danger-bg)' };
       }
@@ -1190,8 +1187,8 @@ export const DeepAuditWorkbench: React.FC<DeepAuditProps> = ({
                 <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[#F4F6FA]">
                   <span>
                     {lang === 'zh-CN'
-                      ? `未知小工具与谨慎核对项 · ${reviewTotalCount}`
-                      : `Unknown Tools & Caution Items · ${reviewTotalCount}`}
+                      ? `需要确认 · ${reviewTotalCount}`
+                      : `Needs Review · ${reviewTotalCount}`}
                   </span>
                   <span
                     className="rounded-full px-2 py-0.5 text-[10px] font-medium"
@@ -1202,8 +1199,8 @@ export const DeepAuditWorkbench: React.FC<DeepAuditProps> = ({
                 </div>
                 <div className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
                   {lang === 'zh-CN'
-                    ? '包含自带 bin/、.sock 套接字或近期活跃写入的独立小工具、系统驱动与安装收据，默认收起避免打扰。'
-                    : 'Self-contained CLI dirs, socket bridges, recent dotfiles, HAL drivers & receipts; collapsed by default.'}
+                    ? '这些项目可能仍在使用，或扫描信息不完整。展开查看判断依据。'
+                    : 'These items may still be in use or could not be fully checked. Expand to review the evidence.'}
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
@@ -1222,8 +1219,7 @@ export const DeepAuditWorkbench: React.FC<DeepAuditProps> = ({
                   <>
                     {reviewBundles.map((b) => {
                       const isExpanded = expandedBundles.has(b.id);
-                      const isStrongKeep =
-                        b.summary_badge.includes('自有程序') || b.summary_badge.includes('套接字');
+                      const isStrongKeep = b.summary_badge.includes('建议保留');
                       return (
                         <div
                           key={b.id}
@@ -1313,7 +1309,7 @@ export const DeepAuditWorkbench: React.FC<DeepAuditProps> = ({
                                 ? '第三方虚拟声卡'
                                 : p.kind === 'pkg_receipt'
                                   ? '残留安装收据'
-                                  : '系统级失效自启'}
+                                  : lang === 'zh-CN' ? '自启项需要确认' : 'Review startup item'}
                             </span>
                             {p.requires_sudo && (
                               <span className="inline-flex items-center gap-0.5 text-[10px]" style={{ color: 'var(--status-warn)' }}>
@@ -1560,7 +1556,7 @@ export const DeepAuditWorkbench: React.FC<DeepAuditProps> = ({
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="font-semibold text-[#F4F6FA]">{p.label}</span>
-                            {p.binary_missing && (
+                            {p.safe_to_clean && (
                               <span
                                 className="rounded-full px-2 py-0.5 text-[10px] font-medium"
                                 style={{ background: 'var(--status-ok-bg)', color: 'var(--status-ok)' }}

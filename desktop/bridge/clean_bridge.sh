@@ -263,9 +263,9 @@ if [[ -n "${CLEAN_PREVIEW_LEDGER_FILE:-}" && -f "$CLEAN_PREVIEW_LEDGER_FILE" ]];
     done < <(emit_deduplicated_dry_run_ledger)
 fi
 
-total_bytes=$(( ${total_size_cleaned:-0} * 1024 ))
+total_bytes=$((${total_size_cleaned:-0} * 1024))
 partial_bool="false"
-[[ "${DRY_RUN_TOTAL_PARTIAL:-false}" == "true" ]] && partial_bool="true"
+[[ "${DRY_RUN_TOTAL_PARTIAL:-false}" == "true" || ${MOLE_CLEAN_SIZING_TIMEOUTS:-0} -gt 0 ]] && partial_bool="true"
 sys_bool="false"
 [[ "$SYSTEM_PREVIEW_INCLUDED" == "true" ]] && sys_bool="true"
 

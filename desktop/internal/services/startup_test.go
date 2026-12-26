@@ -116,3 +116,49 @@ func TestScanFromDirsDetectsZombiesAndRunning(t *testing.T) {
 		t.Errorf("valid running worker mismatch: %+v", worker)
 	}
 }
+
+func TestStartupProtectsLoadedAndExternalJobs(t *testing.T) {
+	dir := t.TempDir()
+	for label, target := range map[string]string{
+		"io.sample.loaded":  "/Applications/Gone.app/agent",
+		"io.sample.offline": "/Volumes/OfflineDisk/bin/agent",
+	} {
+		data := "<plist><dict><key>Label</key><string>" + label + "</string><key>Program</key><string>" + target + "</string></dict></plist>"
+		if err := os.WriteFile(filepath.Join(dir, label+".plist"), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := NewStartupService(NewHub(nil))
+	for _, jobs := range []map[string]launchJobInfo{nil, {"io.sample.loaded": {}}} {
+		items := svc.scanFromDirs(context.Background(), []startupDirSpec{{dir: dir, scope: "user_agent"}}, jobs, nil, nil, nil, nil, nil)
+		if len(items) != 2 {
+			t.Fatalf("expected both agents, got %d", len(items))
+		}
+		for _, item := range items {
+			if item.Executable == "" || item.IsZombie || item.CanTrash {
+				t.Errorf("uncertain agent %s must be retained, got %+v", item.Label, item)
+			}
+		}
+	}
+}
+
+func TestTrashZombieRefusesChangedProgram(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, "Library", "LaunchAgents")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "io.example.worker.plist")
+	current := "<plist><dict><key>Label</key><string>io.example.worker</string><key>Program</key><string>/bin/echo</string></dict></plist>"
+	if err := os.WriteFile(path, []byte(current), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := StartupItem{Label: "io.example.worker", PlistPath: path, Executable: "/missing", IsZombie: true}
+	if _, err := NewStartupService(NewHub(nil)).TrashZombie(context.Background(), old); err == nil {
+		t.Fatal("accepted a changed startup item")
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != current {
+		t.Fatalf("startup config modified: %v", err)
+	}
+}

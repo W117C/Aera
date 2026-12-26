@@ -380,6 +380,11 @@ func TestDeepAuditV2BundlesQoderObsidianTraeAndKeepList(t *testing.T) {
 			t.Fatalf("kept entity impeccable should be hidden from bundles")
 		}
 	}
+	for _, o := range ScanOrphansWithUniverse(home, univ2) {
+		if o.Name == ".impeccable" && o.Status != "active" {
+			t.Fatalf("kept entity recommended in expert view: %+v", o)
+		}
+	}
 	if _, err := RemoveKeepEntry(home, "impeccable"); err != nil {
 		t.Fatal(err)
 	}
@@ -438,5 +443,166 @@ func TestPersistenceParseBrokenLaunchAgent(t *testing.T) {
 	}
 	if lp.Label != "com.example.ghost" || !isTruthyKeepAlive(lp.KeepAlive) || lp.StartInterval != 300 {
 		t.Fatalf("unexpected parsed plist: %+v", lp)
+	}
+}
+
+func TestAuditRequiresEvidenceBeforeRecommending(t *testing.T) {
+	home := t.TempDir()
+	apps := filepath.Join(home, "Applications")
+	dir := func(rel string) string {
+		t.Helper()
+		p := filepath.Join(home, rel)
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	write := func(rel string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir(filepath.Dir(rel)), filepath.Base(rel)), []byte("test"), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir("Applications/Trae CN.app")
+	dir("Applications/Editors/TRAE SOLO.app")
+	write("Library/Preferences/cn.trae.solo.app.plist", 0o600)
+	write("Library/Preferences/hatch.plist", 0o600)
+	write(".cline/auth.json", 0o600)
+	write(".hermes/bin/helper", 0o755)
+	write("Library/Application Support/Hermes/data", 0o600)
+	write(".orca/bridge.sock", 0o600)
+	write("Library/Application Support/Orca/data", 0o600)
+	linkDir := dir(".links")
+	if err := os.Symlink(filepath.Join(home, ".cline"), filepath.Join(linkDir, "config")); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-30 * 24 * time.Hour)
+	if err := os.Chtimes(linkDir, old, old); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	u := BuildActiveUniverse(ctx, home, []string{apps}, nil, nil, nil)
+	want := map[string]bool{"links": true, "cline": true, "hermes": true, "orca": true, "hatch": true}
+	for _, b := range ScanLeftoverBundles(ctx, home, u, nil, nil) {
+		if b.CanonicalKey == "trae-solo" {
+			t.Error("installed app inside Editors incorrectly surfaced")
+		}
+		if want[b.CanonicalKey] {
+			if b.Tier != "review" || b.Advice == "" || strings.Contains(b.Advice, "已卸载") {
+				t.Errorf("%s should need review, got %s: %s", b.CanonicalKey, b.Tier, b.Advice)
+			}
+			delete(want, b.CanonicalKey)
+		}
+	}
+	if len(want) != 0 {
+		t.Errorf("missing review entries: %v", want)
+	}
+	for _, o := range ScanOrphansWithUniverse(home, u) {
+		if o.SafeToClean || o.Status == "empty" || strings.Contains(o.Advice, "属于已卸载") {
+			t.Errorf("misleading expert advice for %s: %s", o.Name, o.Advice)
+		}
+	}
+}
+
+func TestCompoundCommandsAreNotDeadHooks(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "init.sh"), []byte("true"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rc := filepath.Join(home, ".zshrc")
+	if err := os.WriteFile(rc, []byte("source ~/init.sh; export A=1\n. ~/gone || echo fallback\nsource ~/removed\nsource ~/gone $(echo ok)\ncheck &&\nsource ~/gone\nsource '/missing\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(rc, filepath.Join(home, ".bashrc")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/Volumes/OfflineDisk", filepath.Join(home, "mounted")); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{"~/gone && echo ok", "sh -c '~/gone || /bin/echo fallback'", "/Volumes/OfflineDisk/bin/agent", "~/mounted/bin/agent", "~/gone $(echo ok)"} {
+		if _, state := verifyHookCommand(cmd, home, 0); state == "missing_path" {
+			t.Errorf("unsafe to drop %s", cmd)
+		}
+	}
+	hooks := ScanAIHooks(home)
+	if len(hooks) != 1 || !hooks[0].SafeToClean || hooks[0].LineNumber != 3 {
+		t.Fatalf("only the standalone missing source is disposable: %+v", hooks)
+	}
+	changed := "\n\nsource ~/removed; export KEEP=1\n"
+	if after, removed, err := computeCleanedContent(rc, []byte(changed), hooks); err == nil && (removed > 0 || string(after) != changed) {
+		t.Fatal("cleanup removed a modified line after scanning")
+	}
+	if _, _, err := computeCleanedContent(rc, []byte("\ncheck &&\nsource ~/removed\n"), hooks); err == nil {
+		t.Fatal("cleanup did not recheck a new line continuation")
+	}
+}
+
+func TestUncertainLaunchAgentsStayOutOfConfirmed(t *testing.T) {
+	home := t.TempDir()
+	ctx := context.Background()
+	u := BuildActiveUniverse(ctx, home, []string{filepath.Join(home, "Applications")}, nil, nil, nil)
+	var items []PersistenceItem
+	for _, p := range []launchPlist{
+		{Label: "loaded", Program: "/Applications/Gone.app/agent"},
+		{Label: "offline", ProgramArguments: []string{"/Volumes/OfflineDisk/agent"}},
+		{Label: "missing", Program: "/Applications/Gone.app/agent"},
+	} {
+		if safe, _ := p.missingTargetRisk(nil); safe {
+			t.Errorf("cannot confirm unloaded state for %s", p.Label)
+		}
+		safe, reason := p.missingTargetRisk(map[string]bool{"loaded": true})
+		if safe != (p.Label == "missing") || reason == "" {
+			t.Errorf("wrong recommendation for %s: %t %q", p.Label, safe, reason)
+		}
+		items = append(items, PersistenceItem{Kind: "launch_agent", BinaryMissing: true, Label: p.Label,
+			Path: p.Label + ".plist", Executable: p.executable(), SafeToClean: safe})
+	}
+	got := ScanLeftoverBundles(ctx, home, u, items, nil)
+	if len(got) != 1 || got[0].CanonicalKey != "missing" || got[0].Tier != "confirmed" {
+		t.Fatalf("expected only local missing agent, got %v", keysOfBundles(got))
+	}
+}
+
+func TestConfirmedFolderRecheckedBeforeCleanup(t *testing.T) {
+	dir := t.TempDir()
+	old := time.Now().Add(-30 * 24 * time.Hour)
+	if err := os.Chtimes(dir, old, old); err != nil {
+		t.Fatal(err)
+	}
+	picked := []AppLeftoverBundle{{Tier: "confirmed", Footprints: []BundleFootprint{{Kind: "dotdir", Path: dir}}}}
+	if err := ValidateBundleCleanup(context.Background(), picked); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "active"), []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateBundleCleanup(context.Background(), picked); err == nil {
+		t.Fatal("newly active folder should stop cleanup")
+	}
+}
+
+func TestMeasurementMustBeCompleteToClaimEmpty(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{dir, filepath.Join(dir, "unreadable")} {
+		m := quickMeasureDir(target, 1)
+		if m.reviewReason == "" || m.fileCount != 0 {
+			t.Errorf("incomplete traversal lost its warning: %+v", m)
+		}
+	}
+}
+
+func TestDistinctCatalogIdentifiers(t *testing.T) {
+	u := ActiveUniverse{inv: installedInventory{bundleIDs: map[string]string{"com.qoder.cn": "Qoder CN"}}}
+	if got := u.MatchActiveOwner(".qoder", ""); got != "" {
+		t.Errorf("Qoder CN claimed a distinct edition: %s", got)
+	}
+	if got := u.MatchActiveOwner(".qoder-cn", ""); got != "Qoder CN" {
+		t.Errorf("missing active Qoder CN: %s", got)
+	}
+	if p := lookupKnownProduct("cn.trae.soloist.app.plist"); p != nil {
+		t.Errorf("unrelated identifier matched %s", p.CanonicalKey)
 	}
 }

@@ -127,6 +127,11 @@ func (u *ActiveUniverse) MatchActiveOwner(rawName, fullPath string) string {
 	if u == nil {
 		return ""
 	}
+	if len(u.keepKeys) > 0 {
+		if key, _, _ := canonicalizeEntity(rawName); u.IsKept(key) {
+			return "已标记为仍在使用"
+		}
+	}
 	if fullPath != "" && isReferencedByActivePath(fullPath, u.referencedPaths) {
 		return "活跃钩子 / 自启项"
 	}
@@ -145,15 +150,16 @@ func (u *ActiveUniverse) MatchActiveOwner(rawName, fullPath string) string {
 	}
 	// 2. Prefix match for helper/sub-service bundle IDs (e.g. cn.trae.app.helper -> cn.trae.app),
 	// while keeping distinct sibling products separate (cn.trae.solo.app does NOT start with cn.trae.app.)
+	prod := lookupKnownProduct(clean)
 	for bid, owner := range u.inv.bundleIDs {
-		if strings.HasPrefix(clean, bid+".") {
+		if strings.HasPrefix(clean, bid+".") && (prod == nil || lookupProductByID(bid) == prod) {
 			return owner
 		}
 	}
 
 	// 3. If this item explicitly matches a known distinct product in our catalog (e.g. "cn.trae.solo.app" -> TRAE SOLO,
 	// "com.citrolabs.egoupdater" -> EgoUpdater, "qoder" -> Qoder), verify whether THAT product itself is installed!
-	if prod := lookupKnownProduct(clean); prod != nil {
+	if prod != nil {
 		if owner := u.matchKnownProductInstalled(prod); owner != "" {
 			return owner
 		}
@@ -192,13 +198,10 @@ func (u *ActiveUniverse) MatchActiveOwner(rawName, fullPath string) string {
 }
 
 func (u *ActiveUniverse) matchKnownProductInstalled(prod *ProductSignature) string {
-	// Check exact/prefix bundle ID against installed .app bundles
+	// Match the most specific catalog entry, so Qoder CN cannot claim Qoder.
 	for bid, owner := range u.inv.bundleIDs {
-		for _, pref := range prod.BundleIDPrefixes {
-			pClean := strings.TrimSuffix(pref, ".")
-			if bid == pClean || strings.HasPrefix(bid, pref) || strings.HasPrefix(bid, pClean+".") {
-				return owner
-			}
+		if lookupProductByID(bid) == prod {
+			return owner
 		}
 	}
 	// Check exact normalized alias against installed app names / CLIs
@@ -237,8 +240,7 @@ type rawBundleCollector struct {
 	prod         *ProductSignature
 	footprints   []BundleFootprint
 	topChildren  []string
-	hasSelfBin   bool
-	hasSocket    bool
+	reviewReason string
 	hasSensitive bool
 	hasBrokenLA  bool
 	latestMod    time.Time
@@ -293,32 +295,28 @@ func ScanLeftoverBundles(
 		}
 		g.seenPaths[fullPath] = true
 
-		sz, fc, top, modTime := quickMeasureDir(fullPath, 2500)
-		selfBin, hasSock := probeDirRuntimeSignals(fullPath)
-		if selfBin {
-			g.hasSelfBin = true
+		m := quickMeasureDir(fullPath, 2500)
+		if m.reviewReason != "" {
+			g.reviewReason = m.reviewReason
 		}
-		if hasSock {
-			g.hasSocket = true
-		}
-		if looksSensitiveConfigDir(top) {
+		if looksSensitiveConfigDir(m.topChildren) {
 			g.hasSensitive = true
 		}
-		for _, c := range top {
+		for _, c := range m.topChildren {
 			if len(g.topChildren) < 5 {
 				g.topChildren = appendUniqueStr(g.topChildren, c)
 			}
 		}
-		if modTime.After(g.latestMod) {
-			g.latestMod = modTime
+		if m.modTime.After(g.latestMod) {
+			g.latestMod = m.modTime
 		}
 
 		g.footprints = append(g.footprints, BundleFootprint{
 			Kind:      kind,
 			Path:      fullPath,
-			SizeBytes: sz,
-			FileCount: fc,
-			ModTime:   formatModDate(modTime),
+			SizeBytes: m.sizeBytes,
+			FileCount: m.fileCount,
+			ModTime:   formatModDate(m.modTime),
 		})
 	}
 
@@ -384,7 +382,7 @@ func ScanLeftoverBundles(
 
 	// 3. Primary source C: Broken user-level LaunchAgents (100% dead & passwordless)
 	for _, p := range persistence {
-		if !p.BinaryMissing || p.RequiresSudo || p.Kind != "launch_agent" {
+		if !p.SafeToClean || !p.BinaryMissing || p.RequiresSudo || p.Kind != "launch_agent" || universe.MatchActiveOwner(p.Label, p.Path) != "" {
 			continue
 		}
 		g := ensureGroup(p.Label)
@@ -470,8 +468,7 @@ func ScanLeftoverBundles(
 			// Standalone secondary dir (no dotdir/AppSupport/catalog hit): only surface substantial (>=256KB)
 			// reverse-DNS orphaned Containers / SavedState / HTTPStorages / Caches
 			if (sec.kind == "containers" || sec.kind == "saved_state" || sec.kind == "http_storage" || sec.kind == "caches") && looksLikeReverseDNS(strings.ToLower(name)) {
-				sz, _, _, _ := quickMeasureDir(fullPath, 800)
-				if sz >= 256*1024 {
+				if quickMeasureDir(fullPath, 800).sizeBytes >= 256*1024 {
 					addDirFootprint(sec.kind, name, fullPath)
 				}
 			}
@@ -510,12 +507,44 @@ func ScanLeftoverBundles(
 	return bundles
 }
 
+// A cached scan is no longer sufficient if a folder filled up or a job was reloaded.
+func ValidateBundleCleanup(ctx context.Context, bundles []AppLeftoverBundle) error {
+	var loaded map[string]bool
+	for _, b := range bundles {
+		for _, fp := range b.Footprints {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if fp.Kind == "launch_agent" {
+				if loaded == nil {
+					loaded = listLoadedLaunchLabels(ctx)
+				}
+				info, err := os.Lstat(fp.Path)
+				if err != nil || !info.Mode().IsRegular() {
+					return fmt.Errorf("无法核实自启配置 %s，请重新扫描", fp.Label)
+				}
+				p, err := parseLaunchPlist(ctx, fp.Path)
+				safe, _ := p.missingTargetRisk(loaded)
+				if err != nil || !safe || p.Label != fp.Label || p.executable() != fp.Executable {
+					return fmt.Errorf("自启项 %s 的状态已变化或无法核实，请重新扫描", fp.Label)
+				}
+			} else if b.Tier == "confirmed" {
+				m := quickMeasureDir(fp.Path, 2500)
+				if m.reviewReason != "" || m.fileCount != 0 || time.Since(m.modTime) < 7*24*time.Hour {
+					return fmt.Errorf("无法确认 %s 仍为空目录，请重新扫描", fp.Path)
+				}
+			}
+		}
+	}
+	return ctx.Err()
+}
+
 func finalizeBundle(g *rawBundleCollector, universe *ActiveUniverse) AppLeftoverBundle {
 	var totalBytes int64
 	totalFiles := 0
 	kindSet := make(map[string]bool)
 	hasDesktopDir := false
-	allEmptyDirs := true
+	allEmptyDirs := g.reviewReason == ""
 
 	for _, fp := range g.footprints {
 		totalBytes += fp.SizeBytes
@@ -560,23 +589,8 @@ func finalizeBundle(g *rawBundleCollector, universe *ActiveUniverse) AppLeftover
 		siblingNote = fmt.Sprintf("检测到同厂兄弟版仍在用：%s", siblingApp)
 	}
 
-	// Check if this bundle consists purely of zero-risk Tier 1 confirmed dead items:
-	// (a) Broken user LaunchAgent (+ optional zero-user-data cache/http_storage/saved_state)
-	// (b) 0-file empty shells aged >= 7 days (with no active sibling)
-	onlyBrokenLAAndTransient := g.hasBrokenLA
-	for _, fp := range g.footprints {
-		if fp.Kind != "launch_agent" && fp.Kind != "http_storage" && fp.Kind != "caches" && fp.Kind != "saved_state" {
-			onlyBrokenLAAndTransient = false
-			break
-		}
-	}
-
 	var evidenceTags []string
-	if g.prod != nil {
-		evidenceTags = append(evidenceTags, "未安装桌面端/CLI")
-	} else {
-		evidenceTags = append(evidenceTags, "未找到已安装对应软件")
-	}
+	evidenceTags = append(evidenceTags, "未找到已安装对应软件")
 	if len(g.footprints) >= 2 {
 		evidenceTags = append(evidenceTags, fmt.Sprintf("跨 %d 处位置残留", len(g.footprints)))
 	}
@@ -591,18 +605,15 @@ func finalizeBundle(g *rawBundleCollector, universe *ActiveUniverse) AppLeftover
 	} else if ageDays >= 30 {
 		evidenceTags = append(evidenceTags, fmt.Sprintf("已 %d 天未动", ageDays))
 	}
-	if g.hasSelfBin {
-		evidenceTags = append(evidenceTags, "目录内含可执行 bin/")
-	}
-	if g.hasSocket {
-		evidenceTags = append(evidenceTags, "含进程通信套接字 (.sock)")
+	if g.reviewReason != "" {
+		evidenceTags = append(evidenceTags, g.reviewReason)
 	}
 	if siblingApp != "" {
 		evidenceTags = append(evidenceTags, "兄弟版在用："+siblingApp)
 	}
 
 	// --- Tier 1: Confirmed Zero-Risk Dead Items ---
-	if onlyBrokenLAAndTransient {
+	if g.hasBrokenLA && len(kindSet) == 1 && siblingApp == "" {
 		return AppLeftoverBundle{
 			CanonicalKey:  g.canonicalKey,
 			DisplayName:   g.displayName,
@@ -610,7 +621,7 @@ func finalizeBundle(g *rawBundleCollector, universe *ActiveUniverse) AppLeftover
 			Confidence:    "high",
 			Score:         120,
 			SummaryBadge:  "失效自启 · 建议一键清理",
-			Advice:        "对应程序已卸载，自启项与关联缓存完全失效；一键清理会先卸载自启再移入废纸篓（免密可恢复）。",
+			Advice:        "未找到目标程序，且自启项未加载。清理会将自启配置移入废纸篓。",
 			EvidenceTags:  evidenceTags,
 			TotalBytes:    totalBytes,
 			FileCount:     totalFiles,
@@ -621,7 +632,7 @@ func finalizeBundle(g *rawBundleCollector, universe *ActiveUniverse) AppLeftover
 		}
 	}
 
-	if allEmptyDirs && totalFiles == 0 && siblingApp == "" && (ageDays >= 7 || g.latestMod.IsZero()) {
+	if allEmptyDirs && totalFiles == 0 && siblingApp == "" && ageDays >= 7 && !g.latestMod.IsZero() {
 		return AppLeftoverBundle{
 			CanonicalKey:  g.canonicalKey,
 			DisplayName:   g.displayName,
@@ -658,7 +669,7 @@ func finalizeBundle(g *rawBundleCollector, universe *ActiveUniverse) AppLeftover
 	}
 
 	// Caution signals
-	if g.hasSelfBin || g.hasSocket {
+	if g.reviewReason != "" {
 		score -= 50
 	}
 	if siblingApp != "" {
@@ -687,7 +698,24 @@ func finalizeBundle(g *rawBundleCollector, universe *ActiveUniverse) AppLeftover
 	badge := "未知工具 · 谨慎核对"
 	advice := "未能确认归属的目录，建议核对内容；如仍在使用可点「我还在用」隐藏。"
 
-	if score >= 35 {
+	// A catalog name alone cannot establish that an app has been removed.
+	hasEvidence := len(kindSet) >= 2 || g.hasBrokenLA
+	if !hasEvidence && kindSet["preferences"] {
+		for _, fp := range g.footprints {
+			id := strings.TrimSuffix(strings.ToLower(filepath.Base(fp.Path)), ".plist")
+			if lookupProductByID(id) != nil {
+				hasEvidence = true
+				break
+			}
+		}
+	}
+	if g.reviewReason != "" {
+		badge = "需要确认 · 建议保留"
+		advice = g.reviewReason + "，请核对后再决定。"
+	} else if !hasEvidence && g.prod != nil && siblingApp == "" {
+		badge = "仅名称匹配 · 需要确认"
+		advice = "只有名称匹配，无法判断工具是否仍在使用，建议保留并核对。"
+	} else if hasEvidence && score >= 35 {
 		tier = "uninstalled_app"
 		if score >= 75 {
 			confidence = "high"
@@ -706,13 +734,7 @@ func finalizeBundle(g *rawBundleCollector, universe *ActiveUniverse) AppLeftover
 			}
 		}
 	} else {
-		if g.hasSelfBin {
-			badge = "含自有程序 · 建议保留"
-			advice = "目录内自带可执行 bin/，大概率是独立安装的活跃工具；如确认在用请点「我还在用」不再提醒。"
-		} else if g.hasSocket {
-			badge = "含通信套接字 · 建议保留"
-			advice = "目录内含本地进程通信文件 (.sock)，可能供插件或后台服务使用，不建议盲删。"
-		} else if siblingApp != "" {
+		if siblingApp != "" {
 			badge = "兄弟版共存 · 谨慎核对"
 			advice = fmt.Sprintf("检测到同厂 %s 正在使用，可能共享配置，请仔细核对后再决定。", siblingApp)
 		} else if ageDays <= 7 && !g.latestMod.IsZero() {
@@ -806,36 +828,6 @@ func looksLikeReverseDNS(s string) bool {
 		}
 	}
 	return false
-}
-
-func probeDirRuntimeSignals(root string) (hasSelfBin bool, hasSocket bool) {
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return false, false
-	}
-	for _, e := range entries {
-		name := strings.ToLower(e.Name())
-		if strings.HasSuffix(name, ".sock") || strings.HasSuffix(name, ".socket") {
-			hasSocket = true
-		}
-		if info, err := e.Info(); err == nil && info.Mode()&os.ModeSocket != 0 {
-			hasSocket = true
-		}
-		if e.IsDir() && (name == "bin" || name == "sbin") {
-			if sub, err := os.ReadDir(filepath.Join(root, e.Name())); err == nil {
-				for _, se := range sub {
-					if se.IsDir() || strings.HasPrefix(se.Name(), ".") {
-						continue
-					}
-					if si, err := se.Info(); err == nil && si.Mode()&0o111 != 0 {
-						hasSelfBin = true
-						break
-					}
-				}
-			}
-		}
-	}
-	return hasSelfBin, hasSocket
 }
 
 func discoverExtraSpotlightApps(ctx context.Context, homeDir string) []string {

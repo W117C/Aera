@@ -1371,6 +1371,7 @@ export namespace services {
 	export class SmartScanResult {
 	    completed_at: string;
 	    duration_ms: number;
+	    scan_status: string;
 	    status: statuscore.StreamUpdate;
 	    clean: CleanScanResult;
 	    disk_overview: analyzecore.ScanOutput;
@@ -1385,6 +1386,7 @@ export namespace services {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.completed_at = source["completed_at"];
 	        this.duration_ms = source["duration_ms"];
+	        this.scan_status = source["scan_status"];
 	        this.status = this.convertValues(source["status"], statuscore.StreamUpdate);
 	        this.clean = this.convertValues(source["clean"], CleanScanResult);
 	        this.disk_overview = this.convertValues(source["disk_overview"], analyzecore.ScanOutput);

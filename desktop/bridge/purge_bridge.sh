@@ -66,6 +66,8 @@ if [[ "$MODE" == "scan" ]]; then
     tmp_results=$(create_temp_file)
     item_idx=0
     total_bytes=0
+    partial_bool=false
+    [[ ${PURGE_DISCOVERY_STATUS:-0} -eq 0 ]] || partial_bool=true
 
     for root in "${PURGE_SEARCH_PATHS[@]+"${PURGE_SEARCH_PATHS[@]}"}"; do
         [[ -d "$root" ]] || continue
@@ -73,16 +75,20 @@ if [[ "$MODE" == "scan" ]]; then
         scan_out=$(create_temp_file)
         scan_rc=0
         scan_purge_targets "$root" "$scan_out" "${scan_out}.verified" "$root" < /dev/null || scan_rc=$?
-        if [[ -s "$scan_out" ]]; then
+        if [[ $scan_rc -ne 0 ]]; then
+            partial_bool=true
+        elif [[ -s "$scan_out" ]]; then
             cat "$scan_out" >> "$tmp_results"
         fi
         rm -f "$scan_out" "${scan_out}.verified" "${scan_out}.verified.probes" 2> /dev/null || true # SAFE: tracked mktemp files
+        [[ $scan_rc -lt 128 ]] || break
     done
     rm -f "$stats_dir/purge_scanning" 2> /dev/null || true # SAFE: scan sentinel file
+    [[ ${scan_rc:-0} -lt 128 ]] || exit "$scan_rc"
 
     if [[ -s "$tmp_results" ]]; then
         sorted_results=$(create_temp_file)
-        LC_ALL=C sort -u "$tmp_results" > "$sorted_results" || true
+        LC_ALL=C sort -u "$tmp_results" > "$sorted_results"
 
         while IFS= read -r artifact_path; do
             [[ -n "$artifact_path" && -d "$artifact_path" && ! -L "$artifact_path" ]] || continue
@@ -96,7 +102,10 @@ if [[ "$MODE" == "scan" ]]; then
             size_kb=0
             size_known="true"
             if size_kb=$(get_dir_size_kb "$artifact_path" 2> /dev/null); then
-                [[ "$size_kb" =~ ^[0-9]+$ ]] || { size_kb=0; size_known="false"; }
+                [[ "$size_kb" =~ ^[0-9]+$ ]] || {
+                    size_kb=0
+                    size_known="false"
+                }
             else
                 size_kb=0
                 size_known="false"
@@ -125,7 +134,7 @@ if [[ "$MODE" == "scan" ]]; then
     fi
 
     rm -f "$tmp_results" 2> /dev/null || true # SAFE: tracked mktemp file
-    emit_event "summary" "{\"mode\":\"scan\",\"total_bytes\":${total_bytes},\"total_items\":${item_idx},\"exit_code\":0}"
+    emit_event "summary" "{\"mode\":\"scan\",\"total_bytes\":${total_bytes},\"total_items\":${item_idx},\"partial\":${partial_bool},\"exit_code\":0}"
     exit 0
 fi
 

@@ -14,6 +14,8 @@ interface SmartScanProps {
   weather: ActiveWeather;
   status: statuscore.StreamUpdate | null;
   scanning: boolean;
+  scanBusy: boolean;
+  scanError: 'failed' | 'canceled' | null;
   progress: { stage: string; percent: number; detail: string } | null;
   result: services.SmartScanResult | null;
   onStartScan: () => void;
@@ -27,6 +29,8 @@ export const SmartScanPage: React.FC<SmartScanProps> = ({
   weather,
   status,
   scanning,
+  scanBusy,
+  scanError,
   progress,
   result,
   onStartScan,
@@ -49,13 +53,15 @@ export const SmartScanPage: React.FC<SmartScanProps> = ({
   const diskWarm = diskPct >= 80 && !diskHot;
 
   const isAlert = cpuHot || memHot || diskHot || (snap !== undefined && snap.health_score < 60);
-  const sleepy = !scanning && !isAlert && !result && isSleepyHour();
+  const outcome = scanError ?? result?.scan_status;
+  const hasItems = Boolean(result && !result.clean_error && result.clean.total_items > 0);
+  const sleepy = !scanning && !isAlert && !outcome && isSleepyHour();
 
   const mascotState: MascotState = scanning
     ? 'scanning'
-    : isAlert
+    : isAlert || outcome === 'failed'
       ? 'alert'
-      : result
+      : outcome === 'complete'
         ? 'done'
         : sleepy
           ? 'sleepy'
@@ -78,10 +84,12 @@ export const SmartScanPage: React.FC<SmartScanProps> = ({
 
   const statusLine = () => {
     if (scanning) return stageLabel();
+    if (outcome === 'failed' || outcome === 'canceled') return dict.home[outcome];
     if (result) {
-      return result.clean.total_bytes > 0
-        ? `${dict.home.reclaimable} · ${formatBytes(result.clean.total_bytes)}`
-        : dict.home.cleanState;
+      const count = `${result.clean.total_items} ${dict.clean.items}`;
+      if (outcome !== 'complete') return hasItems ? `${dict.home.partial} · ${count}` : dict.home.partial;
+      if (!hasItems) return dict.home.cleanState;
+      return result.clean.total_bytes > 0 ? `${dict.home.reclaimable} · ${formatBytes(result.clean.total_bytes)}` : count;
     }
     if (sleepy) return dict.home.sleepyState;
     return localizedDiag;
@@ -118,13 +126,14 @@ export const SmartScanPage: React.FC<SmartScanProps> = ({
 
         {/* Concise Localized Status Line */}
         <div
+          role="status"
           className="aera-legible max-w-md truncate px-4 text-center text-[13px] font-medium"
           style={{
-            color: isAlert
+            color: isAlert || outcome === 'failed'
               ? 'var(--status-danger)'
-              : result
-                ? 'var(--status-ok)'
-                : 'var(--text-secondary)',
+              : outcome === 'partial'
+                ? 'var(--status-warn)'
+                : outcome === 'complete' ? 'var(--status-ok)' : 'var(--text-secondary)',
           }}
         >
           {statusLine()}
@@ -155,7 +164,7 @@ export const SmartScanPage: React.FC<SmartScanProps> = ({
               <X className="h-3.5 w-3.5" />
               {dict.home.cancel}
             </motion.button>
-          ) : result && result.clean.total_bytes > 0 ? (
+          ) : hasItems ? (
             <>
               <motion.button
                 type="button"
@@ -171,6 +180,7 @@ export const SmartScanPage: React.FC<SmartScanProps> = ({
                 type="button"
                 whileTap={{ scale: 0.97 }}
                 onClick={onStartScan}
+                disabled={scanBusy}
                 className="aera-btn-secondary cursor-pointer rounded-full px-5 py-2.5 text-[13px] font-medium"
               >
                 {dict.home.rescan}
@@ -183,9 +193,10 @@ export const SmartScanPage: React.FC<SmartScanProps> = ({
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.97 }}
                 onClick={onStartScan}
+                disabled={scanBusy}
                 className="aera-btn-primary cursor-pointer rounded-full px-7 py-2.5 text-[13.5px] font-semibold shadow-md"
               >
-                {result ? dict.home.rescan : dict.home.scan}
+                {outcome ? dict.home.rescan : dict.home.scan}
               </motion.button>
               <motion.button
                 type="button"

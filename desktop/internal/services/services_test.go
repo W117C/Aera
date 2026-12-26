@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/aera-app/aera/desktop/internal/runner"
+	"github.com/tw93/mole/pkg/analyzecore"
 )
 
 func TestWhitelistServiceFormat2AndCRUD(t *testing.T) {
@@ -86,5 +89,65 @@ func TestHubLogBufferAndTaskCancel(t *testing.T) {
 	}
 	if ctx.Err() == nil {
 		t.Fatalf("expected task context to be canceled")
+	}
+}
+
+func TestScanKeepsOnlyCompletedSources(t *testing.T) {
+	dir := t.TempDir()
+	svc := NewCleanService(NewHub(nil), &runner.Runner{MoleRoot: dir, BridgeDir: dir})
+	ok := "echo '{\"type\":\"summary\",\"data\":{\"exit_code\":0}}'\n"
+	item := "echo '{\"type\":\"item\",\"data\":{\"id\":\"one\",\"path\":\"/fixture\",\"size_known\":false,\"default_selected\":true}}'\n"
+	for _, tc := range []struct {
+		name, clean, purge, installer string
+		count                         int
+		partial, failed               bool
+	}{
+		{"complete empty", ok, ok, ok, 0, false, false},
+		{"unknown size", item + ok, ok, ok, 1, true, false},
+		{"installer summary failure", ok, ok, strings.Replace(ok, ":0", ":2", 1), 0, true, false},
+		{"partial root", ok, "echo '{\"type\":\"summary\",\"data\":{\"exit_code\":0,\"partial\":true}}'", ok, 0, true, false},
+		{"no summary", ok, "exit 0", ok, 0, true, false},
+		{"lost item", "echo '{\"type\":\"summary\",\"data\":{\"total_items\":1,\"exit_code\":0}}'", ok, ok, 0, true, false},
+		{"keep successful sibling", item + "exit 1", item + ok, ok, 1, true, false},
+		{"all failed", "exit 1", "exit 2", "exit 3", 0, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for name, script := range map[string]string{"clean": tc.clean, "purge": tc.purge, "installer": tc.installer} {
+				if err := os.WriteFile(filepath.Join(dir, name+"_bridge.sh"), []byte(script), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := svc.Scan(context.Background(), false)
+			if (err != nil) != tc.failed || got.Partial != tc.partial || got.TotalItems != tc.count || len(svc.lastRaw) != tc.count {
+				t.Fatalf("err=%v partial=%v items=%d selectable=%d", err, got.Partial, got.TotalItems, len(svc.lastRaw))
+			}
+			if tc.count > 0 && svc.lastRaw[0].DefaultSelected {
+				t.Fatal("unknown-size item preselected")
+			}
+		})
+	}
+}
+
+func TestSmartScanOutcome(t *testing.T) {
+	full := analyzecore.ScanOutput{ScanStatus: "complete"}
+	some := analyzecore.ScanOutput{ScanStatus: "partial", Entries: []analyzecore.Entry{{ScanStatus: "partial"}}}
+	for _, tc := range []struct {
+		name   string
+		result SmartScanResult
+		want   string
+	}{
+		{"empty", SmartScanResult{DiskOverview: full}, "complete"},
+		{"clean partial", SmartScanResult{Clean: CleanScanResult{Partial: true}, DiskOverview: full}, "partial"},
+		{"disk partial", SmartScanResult{DiskOverview: some}, "partial"},
+		{"disk failed", SmartScanResult{DiskError: "timeout", Clean: CleanScanResult{TotalItems: 2}}, "partial"},
+		{"disk only", SmartScanResult{CleanError: "timeout", DiskOverview: some}, "partial"},
+		{"incomplete with no data", SmartScanResult{Clean: CleanScanResult{Partial: true}, DiskError: "timeout"}, "failed"},
+		{"incomplete with items", SmartScanResult{Clean: CleanScanResult{Partial: true, TotalItems: 1}, DiskError: "timeout"}, "partial"},
+		{"nothing usable", SmartScanResult{CleanError: "timeout", DiskError: "denied"}, "failed"},
+		{"no measured roots", SmartScanResult{CleanError: "denied", DiskOverview: analyzecore.ScanOutput{ScanStatus: "partial", Entries: []analyzecore.Entry{{ScanStatus: "unavailable"}}}}, "failed"},
+	} {
+		if got := tc.result.outcome(); got != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.name, got, tc.want)
+		}
 	}
 }

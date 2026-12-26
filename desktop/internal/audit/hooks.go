@@ -26,6 +26,26 @@ var aiHookTargets = []jsonConfigTarget{
 
 var shellRCTargets = []string{".zshrc", ".zprofile", ".bashrc"}
 
+// Atomic replacement of a symlink would disconnect the user's shared config.
+func readHookConfig(path string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("配置不是普通文件，请检查链接后重新扫描")
+	}
+	return os.ReadFile(path)
+}
+
+func continuesShellCommand(lines []string, i int) bool {
+	if i == 0 {
+		return false
+	}
+	prev := strings.TrimSpace(lines[i-1])
+	return strings.HasSuffix(prev, "\\") || strings.HasSuffix(prev, "&&") || strings.HasSuffix(prev, "|")
+}
+
 // ScanAIHooks performs structured read-only auditing of AI Agent JSON configs & shell rc files.
 // Only commands whose explicit filesystem path is verifiably missing (after POSIX quote unescaping
 // and shell/interpreter unwrapping) are flagged dead & safe_to_clean.
@@ -42,7 +62,7 @@ func ScanAIHooks(homeDir string) []HookEntry {
 
 	for _, target := range aiHookTargets {
 		fullPath := filepath.Join(homeDir, target.rel)
-		raw, err := os.ReadFile(fullPath)
+		raw, err := readHookConfig(fullPath)
 		if err != nil {
 			continue
 		}
@@ -167,7 +187,7 @@ func ScanAIHooks(homeDir string) []HookEntry {
 	// 4. Shell rc dead `source` / `.` lines (strict POSIX quote parsing; skips dynamic $VAR / globs)
 	for _, rel := range shellRCTargets {
 		fullPath := filepath.Join(homeDir, rel)
-		raw, err := os.ReadFile(fullPath)
+		raw, err := readHookConfig(fullPath)
 		if err != nil {
 			continue
 		}
@@ -180,8 +200,12 @@ func ScanAIHooks(homeDir string) []HookEntry {
 			if !(strings.HasPrefix(trimmed, "source ") || strings.HasPrefix(trimmed, ". ")) {
 				continue
 			}
+			// Cleanup removes the whole line, so only a standalone source is eligible.
+			if extractFirstSimpleShellCmd(trimmed) != trimmed || strings.HasSuffix(trimmed, "\\") || continuesShellCommand(lines, i) {
+				continue
+			}
 			words := splitShellWords(trimmed)
-			if len(words) < 2 {
+			if len(words) != 2 {
 				continue
 			}
 			target := words[1]
@@ -190,7 +214,7 @@ func ScanAIHooks(homeDir string) []HookEntry {
 			}
 			if strings.HasPrefix(target, "/") || strings.HasPrefix(target, "~/") {
 				expanded := expandHome(target, homeDir)
-				if _, err := os.Stat(expanded); os.IsNotExist(err) {
+				if MissingLocalTarget(expanded) {
 					seq++
 					entries = append(entries, HookEntry{
 						ID:          fmt.Sprintf("hook-%d", seq),
@@ -246,7 +270,7 @@ func PreviewHookCleanup(selected []HookEntry) ([]HookDiffPreview, error) {
 	byFile := groupHooksByFile(selected)
 	var previews []HookDiffPreview
 	for filePath, list := range byFile {
-		raw, err := os.ReadFile(filePath)
+		raw, err := readHookConfig(filePath)
 		if err != nil {
 			return nil, err
 		}
@@ -273,7 +297,7 @@ func ApplyHookCleanup(selected []HookEntry) (HookApplyResult, error) {
 	ts := time.Now().Format("20060102-150405")
 
 	for filePath, list := range byFile {
-		raw, err := os.ReadFile(filePath)
+		raw, err := readHookConfig(filePath)
 		if err != nil {
 			return res, err
 		}
@@ -337,18 +361,26 @@ func groupHooksByFile(list []HookEntry) map[string][]HookEntry {
 }
 
 func computeCleanedContent(filePath string, raw []byte, list []HookEntry) ([]byte, int, error) {
+	for _, h := range list {
+		if h.SafeToClean && !MissingLocalTarget(h.TargetBin) {
+			return nil, 0, fmt.Errorf("目标状态已变化，请重新扫描后再清理")
+		}
+	}
 	if !strings.HasSuffix(strings.ToLower(filePath), ".json") {
-		dropLines := make(map[int]bool)
+		dropLines := make(map[int]string)
 		for _, h := range list {
 			if h.LineNumber > 0 {
-				dropLines[h.LineNumber] = true
+				dropLines[h.LineNumber] = h.Command
 			}
 		}
 		lines := strings.Split(string(raw), "\n")
 		kept := make([]string, 0, len(lines))
 		removed := 0
 		for idx, ln := range lines {
-			if dropLines[idx+1] {
+			if cmd, ok := dropLines[idx+1]; ok {
+				if strings.TrimSpace(ln) != cmd || continuesShellCommand(lines, idx) {
+					return nil, 0, fmt.Errorf("配置行已变化，请重新扫描后再清理")
+				}
 				removed++
 				continue
 			}
@@ -366,14 +398,14 @@ func computeCleanedContent(filePath string, raw []byte, list []HookEntry) ([]byt
 	for _, h := range list {
 		switch h.Section {
 		case "statusLine":
-			if _, ok := doc["statusLine"]; ok {
+			if v, ok := doc["statusLine"]; ok && extractCommandString(v) == h.Command {
 				delete(doc, "statusLine")
 				removed++
 			}
 		case "mcpServers":
 			srvName := strings.TrimPrefix(h.KeyPath, "mcpServers.")
 			if mcp, ok := doc["mcpServers"].(map[string]any); ok {
-				if _, exists := mcp[srvName]; exists {
+				if v, exists := mcp[srvName]; exists && extractCommandString(v) == h.Command {
 					delete(mcp, srvName)
 					removed++
 				}
@@ -558,6 +590,9 @@ func splitShellWords(input string) []string {
 			inToken = true
 		}
 	}
+	if inSingle || inDouble {
+		return nil
+	}
 	if inToken {
 		words = append(words, cur.String())
 	}
@@ -641,8 +676,16 @@ var dynamicPackageRunners = map[string]bool{
 //   - "missing_path": an explicit concrete filesystem path returned os.IsNotExist
 //   - "unknown": bare command name not in extended PATH (never auto-treated as dead!)
 func verifyHookCommand(cmd, homeDir string, depth int) (string, string) {
-	if depth > 2 {
+	if depth > 2 || strings.Contains(cmd, "$(") || strings.Contains(cmd, "`") {
 		return "", "ok"
+	}
+	if first := extractFirstSimpleShellCmd(cmd); first != strings.TrimSpace(cmd) {
+		// Keep references to live scripts, but a missing first command proves nothing about the rest.
+		target, state := verifyHookCommand(first, homeDir, depth+1)
+		if state == "missing_path" {
+			return target, "unknown"
+		}
+		return target, state
 	}
 	words := splitShellWords(cmd)
 	if len(words) == 0 {
@@ -682,7 +725,7 @@ func verifyHookCommand(cmd, homeDir string, depth int) (string, string) {
 	if first == "source" || first == "." {
 		if len(args) > 0 && !hasDynamicShellExpr(args[0]) && (strings.HasPrefix(args[0], "/") || strings.HasPrefix(args[0], "~/")) {
 			exp := expandHome(args[0], homeDir)
-			if _, err := os.Stat(exp); os.IsNotExist(err) {
+			if MissingLocalTarget(exp) {
 				return exp, "missing_path"
 			}
 			return exp, "ok"
@@ -698,7 +741,7 @@ func verifyHookCommand(cmd, homeDir string, depth int) (string, string) {
 	resolvedFirst := first
 	if strings.HasPrefix(first, "/") || strings.HasPrefix(first, "~/") {
 		exp := expandHome(first, homeDir)
-		if _, err := os.Stat(exp); os.IsNotExist(err) {
+		if MissingLocalTarget(exp) {
 			return exp, "missing_path"
 		}
 		resolvedFirst = exp
@@ -734,7 +777,7 @@ func verifyHookCommand(cmd, homeDir string, depth int) (string, string) {
 			}
 			if strings.HasPrefix(a, "-") && len(a) >= 2 && strings.ContainsRune(a[1:], 'c') {
 				if i+1 < len(args) {
-					inner := extractFirstSimpleShellCmd(args[i+1])
+					inner := strings.TrimSpace(args[i+1])
 					if inner == "" {
 						return resolvedFirst, "ok"
 					}
@@ -792,7 +835,7 @@ func checkExplicitScriptArg(arg, homeDir, fallback string) (string, string) {
 	}
 	if strings.HasPrefix(arg, "/") || strings.HasPrefix(arg, "~/") {
 		exp := expandHome(arg, homeDir)
-		if _, err := os.Stat(exp); os.IsNotExist(err) {
+		if MissingLocalTarget(exp) {
 			return exp, "missing_path"
 		}
 		return exp, "ok"

@@ -50,7 +50,7 @@ func (s *AuditService) RunFullAudit(parent context.Context) (audit.FullAuditSnap
 
 	start := time.Now()
 	home, _ := os.UserHomeDir()
-	s.hub.Log("audit", "info", "开始 Layer 2 深度残留审计（只读模式，全部项默认不勾选）")
+	s.hub.Log("audit", "info", "开始只读残留审计，仅预选已确认的清理项")
 
 	// Phase 1: fast concurrent scan of hooks, persistence, and global CLIs
 	var (
@@ -118,8 +118,7 @@ func (s *AuditService) RunFullAudit(parent context.Context) (audit.FullAuditSnap
 	return snap, nil
 }
 
-// CleanAuditBundles unloads any user-level broken LaunchAgent inside the selected bundles
-// and moves every footprint path to macOS Trash (100% passwordless & reversible).
+// CleanAuditBundles moves selected footprints to Trash without unloading live jobs.
 func (s *AuditService) CleanAuditBundles(parent context.Context, bundles []audit.AppLeftoverBundle) (audit.BundleCleanResult, error) {
 	ctx, done := s.hub.StartTask(parent, "audit-bundles")
 	defer done()
@@ -128,7 +127,10 @@ func (s *AuditService) CleanAuditBundles(parent context.Context, bundles []audit
 		return audit.BundleCleanResult{}, nil
 	}
 
-	uid := os.Getuid()
+	if err := audit.ValidateBundleCleanup(ctx, bundles); err != nil {
+		s.invalidateCache()
+		return audit.BundleCleanResult{}, err
+	}
 	var paths []string
 	sizes := make(map[string]int64)
 	seen := make(map[string]bool)
@@ -139,9 +141,6 @@ func (s *AuditService) CleanAuditBundles(parent context.Context, bundles []audit
 				continue
 			}
 			seen[fp.Path] = true
-			if fp.Kind == "launch_agent" {
-				_ = exec.CommandContext(ctx, "/bin/launchctl", "bootout", fmt.Sprintf("gui/%d", uid), fp.Path).Run()
-			}
 			paths = append(paths, fp.Path)
 			sizes[fp.Path] = fp.SizeBytes
 		}

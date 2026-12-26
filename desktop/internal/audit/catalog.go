@@ -249,26 +249,9 @@ func lookupKnownProduct(rawName string) *ProductSignature {
 		return nil
 	}
 
-	// Pass 1: exact bundle ID prefix match (longest prefix wins so "cn.trae.solo" beats "cn.trae")
-	var bestBundle *ProductSignature
-	bestLen := 0
-	for i := range knownProductCatalog {
-		p := &knownProductCatalog[i]
-		for _, pref := range p.BundleIDPrefixes {
-			prefClean := strings.TrimSuffix(pref, ".")
-			if low == prefClean || strings.HasPrefix(low, pref) || strings.HasPrefix(low, prefClean+".") {
-				if len(pref) > bestLen {
-					bestBundle = p
-					bestLen = len(pref)
-				}
-			}
-		}
+	if p := lookupProductByID(low); p != nil {
+		return p
 	}
-	if bestBundle != nil {
-		return bestBundle
-	}
-
-	// Pass 2: exact folder alias match (normalized or raw lowercase)
 	norm := normalizeToken(low)
 	for i := range knownProductCatalog {
 		p := &knownProductCatalog[i]
@@ -279,4 +262,23 @@ func lookupKnownProduct(rawName string) *ProductSignature {
 		}
 	}
 	return nil
+}
+
+// Only identifiers on a dot boundary count as evidence. Longest match wins.
+func lookupProductByID(low string) *ProductSignature {
+	var bestBundle *ProductSignature
+	bestLen := 0
+	for i := range knownProductCatalog {
+		p := &knownProductCatalog[i]
+		for _, pref := range p.BundleIDPrefixes {
+			prefClean := strings.TrimSuffix(pref, ".")
+			if low == prefClean || strings.HasPrefix(low, prefClean+".") {
+				if len(pref) > bestLen {
+					bestBundle = p
+					bestLen = len(pref)
+				}
+			}
+		}
+	}
+	return bestBundle
 }
