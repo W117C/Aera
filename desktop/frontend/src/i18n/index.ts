@@ -11,6 +11,7 @@ export function resolveLang(pref: string): Lang {
 const zhCN = {
   nav: {
     home: '总览',
+    audit: 'AI 审计',
     clean: '清理',
     space: '空间',
     apps: '应用',
@@ -279,6 +280,7 @@ const zhCN = {
 const enUS: typeof zhCN = {
   nav: {
     home: 'Home',
+    audit: 'AI Audit',
     clean: 'Clean',
     space: 'Space',
     apps: 'Apps',

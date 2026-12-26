@@ -66,6 +66,8 @@ export function LoadHistory(arg1:number):Promise<services.HistoryResult>;
 
 export function LoadWhitelistConfig():Promise<services.WhitelistConfig>;
 
+export function LookupPublicIP():Promise<hwdetail.HardwareDetail>;
+
 export function OpenFullDiskAccessSettings():Promise<void>;
 
 export function OpenLoginItemsSettings():Promise<void>;

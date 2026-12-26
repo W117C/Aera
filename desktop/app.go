@@ -257,7 +257,13 @@ func (a *App) GetProcessDetails(sortBy string, limit int) ([]statuscore.ProcessI
 }
 
 func (a *App) GetHardwareDetail(includeNetGeo bool) hwdetail.HardwareDetail {
-	return hwdetail.Default().Collect(includeNetGeo)
+	// Strictly local hardware telemetry; public IP is only fetched when user clicks LookupPublicIP().
+	return hwdetail.Default().Collect(false)
+}
+
+// LookupPublicIP performs an explicit opt-in HTTPS-only public IP / Geo / ISP lookup via ipwho.is.
+func (a *App) LookupPublicIP() hwdetail.HardwareDetail {
+	return hwdetail.Default().LookupPublicIP(a.ctx)
 }
 
 // --- Smart Scan ---

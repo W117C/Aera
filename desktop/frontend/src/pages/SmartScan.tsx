@@ -177,15 +177,27 @@ export const SmartScanPage: React.FC<SmartScanProps> = ({
               </motion.button>
             </>
           ) : (
-            <motion.button
-              type="button"
-              whileHover={{ scale: 1.02 }}
-              whileTap={{ scale: 0.97 }}
-              onClick={onStartScan}
-              className="aera-btn-primary cursor-pointer rounded-full px-8 py-2.5 text-[13.5px] font-semibold shadow-md"
-            >
-              {result ? dict.home.rescan : dict.home.scan}
-            </motion.button>
+            <>
+              <motion.button
+                type="button"
+                whileHover={{ scale: 1.02 }}
+                whileTap={{ scale: 0.97 }}
+                onClick={onStartScan}
+                className="aera-btn-primary cursor-pointer rounded-full px-7 py-2.5 text-[13.5px] font-semibold shadow-md"
+              >
+                {result ? dict.home.rescan : dict.home.scan}
+              </motion.button>
+              <motion.button
+                type="button"
+                whileHover={{ scale: 1.02 }}
+                whileTap={{ scale: 0.97 }}
+                onClick={() => onNavigate('audit')}
+                className="aera-btn-secondary flex cursor-pointer items-center gap-1.5 rounded-full px-5 py-2.5 text-[13px] font-medium"
+              >
+                {lang === 'zh-CN' ? 'AI 残留审计' : 'AI Audit'}
+                <ArrowRight className="h-3.5 w-3.5" />
+              </motion.button>
+            </>
           )}
         </div>
       </div>

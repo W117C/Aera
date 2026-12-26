@@ -19,7 +19,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { hwdetail, statuscore } from '../../wailsjs/go/models';
-import { GetHardwareDetail, GetProcessDetails } from '../../wailsjs/go/main/App';
+import { GetHardwareDetail, GetProcessDetails, LookupPublicIP } from '../../wailsjs/go/main/App';
 import { Dict, Lang } from '../i18n';
 import { formatBytes, formatRAMBytes, formatRateMBs } from '../utils/format';
 
@@ -205,6 +205,20 @@ export const MonitorPage: React.FC<MonitorPageProps> = ({
   const [gpuHist, setGpuHist] = useState<number[]>([]);
   const [copiedKey, setCopiedKey] = useState<string>('');
   const [lastTickTime, setLastTickTime] = useState<string>('');
+  const [ipQuerying, setIpQuerying] = useState(false);
+
+  const handleLookupPublicIP = async () => {
+    if (ipQuerying) return;
+    setIpQuerying(true);
+    try {
+      const d = await LookupPublicIP();
+      if (d) setHw(d);
+    } catch {
+      /* ignore */
+    } finally {
+      setIpQuerying(false);
+    }
+  };
 
   const handleCopy = (key: string, value: string) => {
     if (!value) return;
@@ -223,7 +237,7 @@ export const MonitorPage: React.FC<MonitorPageProps> = ({
       if (inFlight) return;
       inFlight = true;
       try {
-        const d = await GetHardwareDetail(true);
+        const d = await GetHardwareDetail(false);
         if (cancelled || !d) return;
         setHw(d);
         const now = new Date();
@@ -909,19 +923,28 @@ export const MonitorPage: React.FC<MonitorPageProps> = ({
                 <div className="aera-card space-y-4 rounded-3xl p-5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="text-sm font-semibold text-[#F4F6FA]">网络实时吞吐与链路详情</div>
-                    <div className="flex items-center gap-4 text-xs tabular-nums">
+                    <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums">
                       <span>下行 <strong style={{ color: 'var(--c-pine)' }}>{formatRateMBs(primaryNet?.rx_rate_mbs)}</strong></span>
                       <span>上行 <strong className="text-[#67A7F5]">{formatRateMBs(primaryNet?.tx_rate_mbs)}</strong></span>
                       <span style={{ color: 'var(--text-muted)' }}>峰值 {formatRateMBs(netPeakMBs)}</span>
+                      <button
+                        type="button"
+                        disabled={ipQuerying}
+                        onClick={() => void handleLookupPublicIP()}
+                        title="仅在点击时经 HTTPS 查询 ipwho.is 一次，默认零联网"
+                        className="aera-btn-secondary cursor-pointer rounded-full px-3 py-1 text-[11px] font-medium transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                      >
+                        {ipQuerying ? '查询中…' : hw?.public_ip ? '刷新公网 IP' : '查询公网 IP（HTTPS）'}
+                      </button>
                     </div>
                   </div>
                   <TelemetryWave primary={netRxHist} secondary={netTxHist} strokeColor="#5FB89A" secondaryColor="#67A7F5" height={102} />
 
-                  {/* Exact Network & Wi-Fi Detail Table matching reference */}
+                  {/* Exact Network & Wi-Fi Detail Table (Public IP strictly opt-in over HTTPS) */}
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 text-xs">
                     {[
                       { label: 'IPv4', val: localIPv4 || '未分配', copyId: 'ipv4', copyVal: localIPv4, mono: true },
-                      { label: '公网 IP', val: hw?.public_ip || '检测中…', copyId: 'pubip', copyVal: hw?.public_ip || '', mono: true },
+                      { label: '公网 IP', val: hw?.public_ip || '未查询（点击右上角按需查）', copyId: 'pubip', copyVal: hw?.public_ip || '', mono: Boolean(hw?.public_ip) },
                       { label: '位置', val: hw?.public_geo || '—' },
                       { label: '运营商', val: hw?.public_isp || '—' },
                       { label: '代理', val: proxySummary || '未开启系统代理', copyId: 'proxy', copyVal: proxyCopyVal, mono: Boolean(proxySummary) },

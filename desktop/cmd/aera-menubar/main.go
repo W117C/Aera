@@ -312,7 +312,7 @@ func collectAndPush(popoverOpen, showMetrics bool, sortBy string) {
 		return
 	}
 
-	hw := hwdetail.Default().Collect(true)
+	hw := hwdetail.Default().Collect(false)
 	dto := buildPopoverDTO(snap, hw, sortBy)
 	raw, err := json.Marshal(dto)
 	if err != nil {
@@ -559,7 +559,7 @@ func buildPopoverDTO(snap statuscore.MetricsSnapshot, hw hwdetail.HardwareDetail
 	if hw.PublicIP != "" {
 		s3 = append(s3, sensorRowDTO{Key: "公网 IP", Value: hw.PublicIP, Copy: hw.PublicIP})
 	} else {
-		s3 = append(s3, sensorRowDTO{Key: "公网 IP", Value: "检测中…"})
+		s3 = append(s3, sensorRowDTO{Key: "公网 IP", Value: "默认关闭（隐私保护）"})
 	}
 	if hw.PublicGeo != "" {
 		s3 = append(s3, sensorRowDTO{Key: "出口位置", Value: hw.PublicGeo})

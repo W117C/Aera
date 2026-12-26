@@ -46,6 +46,7 @@ import type { AppsSubTab } from './pages/Apps';
 import type { MonitorHistory } from './pages/Monitor';
 
 // Code-split secondary routes so initial startup memory & JS parse overhead stay minimal.
+const DeepAuditPage = lazy(() => import('./pages/DeepAudit').then((m) => ({ default: m.DeepAuditWorkbench })));
 const CleanPage = lazy(() => import('./pages/Clean').then((m) => ({ default: m.CleanPage })));
 const AnalyzePage = lazy(() => import('./pages/Analyze').then((m) => ({ default: m.AnalyzePage })));
 const AppsPage = lazy(() => import('./pages/Apps').then((m) => ({ default: m.AppsPage })));
@@ -177,7 +178,7 @@ export function App() {
     const checkRouteHandoff = async () => {
       try {
         const target = await ConsumeLaunchRoute();
-        if (target === 'clean' || target === 'space' || target === 'apps' || target === 'monitor' || target === 'home') {
+        if (target === 'audit' || target === 'clean' || target === 'space' || target === 'apps' || target === 'monitor' || target === 'home') {
           setRoute(target);
         }
       } catch {
@@ -461,6 +462,17 @@ export function App() {
                 />
               )}
 
+              {route === 'audit' && (
+                <DeepAuditPage
+                  dict={dict}
+                  lang={lang}
+                  homeDir={homeDir}
+                  weather={activeWeather}
+                  healthScore={status?.snapshot?.health_score ?? 95}
+                  onReveal={(p) => void RevealInFinder(p)}
+                />
+              )}
+
               {route === 'clean' && (
                 <CleanPage
                   dict={dict}
@@ -479,6 +491,7 @@ export function App() {
                   onPrecheck={(ids) => PrecheckCleanSelection(ids)}
                   onExecute={handleExecuteClean}
                   onOpenTrash={() => void OpenTrash()}
+                  onOpenAudit={() => setRoute('audit')}
                   onReveal={(p) => void RevealInFinder(p)}
                   onAddWhitelist={async (p) => {
                     await AddCleanWhitelistPattern(p);

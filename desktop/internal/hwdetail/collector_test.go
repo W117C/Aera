@@ -28,22 +28,17 @@ func TestCollectHardwareDetail(t *testing.T) {
 	// Measure warm steady-state call latency
 	time.Sleep(150 * time.Millisecond)
 	start := time.Now()
-	d2 := c.Collect(true)
+	d2 := c.Collect(false)
 	elapsed := time.Since(start)
 	t.Logf("Warm Collect latency=%v | Health=%.0f%%", elapsed, d2.BatteryHealthPct)
 	if elapsed > 200*time.Millisecond {
 		t.Errorf("warm Collect too slow: %v", elapsed)
 	}
 
-	// Give async public IP / geo / ISP lookup up to 2.5s to resolve (non-fatal if offline)
-	var d3 HardwareDetail
-	for range 12 {
-		time.Sleep(250 * time.Millisecond)
-		d3 = c.Collect(true)
-		if d3.PublicIP != "" {
-			break
-		}
+	// Privacy invariant: Collect() must NEVER make automatic outbound public IP requests.
+	time.Sleep(200 * time.Millisecond)
+	d3 := c.Collect(true)
+	if d3.PublicIP != "" {
+		t.Errorf("Collect() must not auto-query PublicIP without explicit LookupPublicIP(), got %q", d3.PublicIP)
 	}
-	t.Logf("NetGeo: LocalIP=%s | PublicIP=%s | Geo=%s | Country=%s | ISP=%s | Proxy=%s",
-		d3.LocalIPv4, d3.PublicIP, d3.PublicGeo, d3.PublicCountry, d3.PublicISP, d3.ProxySummary)
 }

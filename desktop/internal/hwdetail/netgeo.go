@@ -40,82 +40,82 @@ func newNetGeoCache() *netGeoCache {
 	return &netGeoCache{}
 }
 
-func (c *netGeoCache) Snapshot(allowAsyncFetch bool) netGeoSnap {
+// SnapshotLocal refreshes strictly local IPv4 & macOS proxy state with ZERO outbound network requests.
+// If the user previously clicked "Query Public IP" in this session, any cached result is returned passively.
+func (c *netGeoCache) SnapshotLocal() netGeoSnap {
 	c.mu.Lock()
 	needLocal := c.lastLocalAt.IsZero() || time.Since(c.lastLocalAt) >= 8*time.Second
 	snap := c.snap
 	c.mu.Unlock()
 
-	if needLocal {
-		localIP := detectPrimaryIPv4()
-		pKind, pAddr := detectMacOSProxy()
-		pSummary := ""
-		if pKind != "" && pAddr != "" {
-			pSummary = pKind + " · " + pAddr
-		}
-		key := localIP + "|" + pSummary
-
-		c.mu.Lock()
-		c.snap.localIPv4 = localIP
-		c.snap.proxySummary = pSummary
-		c.snap.proxyAddr = pAddr
-		c.lastLocalAt = time.Now()
-		keyChanged := (key != c.lastGeoKey)
-		needGeo := allowAsyncFetch && !c.fetching && (keyChanged || c.lastGeoAt.IsZero() || time.Since(c.lastGeoAt) >= 3*time.Minute)
-		if needGeo {
-			c.fetching = true
-			c.lastGeoKey = key
-		}
-		snap = c.snap
-		c.mu.Unlock()
-
-		if needGeo {
-			go c.fetchPublicGeo(pKind, pAddr)
-		}
+	if !needLocal {
 		return snap
 	}
 
+	localIP := detectPrimaryIPv4()
+	pKind, pAddr := detectMacOSProxy()
+	pSummary := ""
+	if pKind != "" && pAddr != "" {
+		pSummary = pKind + " · " + pAddr
+	}
+	key := localIP + "|" + pSummary
+
 	c.mu.Lock()
-	needGeo := allowAsyncFetch && !c.fetching && (c.lastGeoAt.IsZero() || time.Since(c.lastGeoAt) >= 3*time.Minute)
-	pKind, pAddr := splitProxySummary(c.snap.proxySummary)
-	if needGeo {
-		c.fetching = true
+	c.snap.localIPv4 = localIP
+	c.snap.proxySummary = pSummary
+	c.snap.proxyAddr = pAddr
+	c.lastLocalAt = time.Now()
+	// If local network or proxy changed, invalidate any previously queried public IP instead of auto-refetching.
+	if c.lastGeoKey != "" && key != c.lastGeoKey {
+		c.snap.publicIP = ""
+		c.snap.publicGeo = ""
+		c.snap.publicISP = ""
+		c.snap.publicCountry = ""
+		c.lastGeoAt = time.Time{}
+		c.lastGeoKey = ""
 	}
 	snap = c.snap
 	c.mu.Unlock()
-
-	if needGeo {
-		go c.fetchPublicGeo(pKind, pAddr)
-	}
 	return snap
 }
 
-func splitProxySummary(s string) (string, string) {
-	parts := strings.SplitN(s, " · ", 2)
-	if len(parts) == 2 {
-		return parts[0], parts[1]
-	}
-	return "", ""
-}
+// LookupPublicIPNow performs a single explicit user-triggered HTTPS-only lookup against https://ipwho.is/.
+// Plaintext HTTP endpoints are never used.
+func (c *netGeoCache) LookupPublicIPNow(parent context.Context) netGeoSnap {
+	snap := c.SnapshotLocal()
+	pKind, pAddr := splitProxySummary(snap.proxySummary)
+	key := snap.localIPv4 + "|" + snap.proxySummary
 
-func (c *netGeoCache) fetchPublicGeo(proxyKind, proxyAddr string) {
+	c.mu.Lock()
+	if c.fetching {
+		s := c.snap
+		c.mu.Unlock()
+		return s
+	}
+	c.fetching = true
+	c.mu.Unlock()
+
 	defer func() {
 		c.mu.Lock()
 		c.fetching = false
 		c.lastGeoAt = time.Now()
+		c.lastGeoKey = key
 		c.mu.Unlock()
 	}()
 
-	client := buildProxyAwareClient(proxyKind, proxyAddr)
-	ctx, cancel := context.WithTimeout(context.Background(), 3500*time.Millisecond)
+	if parent == nil {
+		parent = context.Background()
+	}
+	client := buildProxyAwareClient(pKind, pAddr)
+	ctx, cancel := context.WithTimeout(parent, 4000*time.Millisecond)
 	defer cancel()
 
-	ip, city, countryCode, countryName, isp := queryIPWhois(ctx, client)
+	ip, city, countryCode, countryName, isp := queryIPWhoisHTTPS(ctx, client)
 	if ip == "" {
-		ip, city, countryCode, countryName, isp = queryIPAPI(ctx, client)
-	}
-	if ip == "" {
-		return
+		c.mu.Lock()
+		s := c.snap
+		c.mu.Unlock()
+		return s
 	}
 
 	flag := countryCodeToFlag(countryCode)
@@ -131,7 +131,17 @@ func (c *netGeoCache) fetchPublicGeo(proxyKind, proxyAddr string) {
 	c.snap.publicGeo = geo
 	c.snap.publicISP = isp
 	c.snap.publicCountry = countryDisp
+	out := c.snap
 	c.mu.Unlock()
+	return out
+}
+
+func splitProxySummary(s string) (string, string) {
+	parts := strings.SplitN(s, " · ", 2)
+	if len(parts) == 2 {
+		return parts[0], parts[1]
+	}
+	return "", ""
 }
 
 func buildProxyAwareClient(proxyKind, proxyAddr string) *http.Client {
@@ -155,7 +165,7 @@ func buildProxyAwareClient(proxyKind, proxyAddr string) *http.Client {
 	return &http.Client{Transport: tr, Timeout: 3500 * time.Millisecond}
 }
 
-func queryIPWhois(ctx context.Context, client *http.Client) (ip, city, cc, country, isp string) {
+func queryIPWhoisHTTPS(ctx context.Context, client *http.Client) (ip, city, cc, country, isp string) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://ipwho.is/", nil)
 	if err != nil {
 		return
@@ -188,38 +198,6 @@ func queryIPWhois(ctx context.Context, client *http.Client) (ip, city, cc, count
 		ispStr = payload.Connection.ISP
 	}
 	return payload.IP, payload.City, payload.CountryCode, payload.Country, ispStr
-}
-
-func queryIPAPI(ctx context.Context, client *http.Client) (ip, city, cc, country, isp string) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://ip-api.com/json/?fields=status,country,countryCode,city,isp,org,query", nil)
-	if err != nil {
-		return
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != 200 {
-		return
-	}
-	var payload struct {
-		Status      string `json:"status"`
-		Query       string `json:"query"`
-		Country     string `json:"country"`
-		CountryCode string `json:"countryCode"`
-		City        string `json:"city"`
-		ISP         string `json:"isp"`
-		Org         string `json:"org"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil || payload.Status != "success" {
-		return
-	}
-	ispStr := payload.Org
-	if ispStr == "" {
-		ispStr = payload.ISP
-	}
-	return payload.Query, payload.City, payload.CountryCode, payload.Country, ispStr
 }
 
 func detectPrimaryIPv4() string {

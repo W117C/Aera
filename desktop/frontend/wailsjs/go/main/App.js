@@ -114,6 +114,10 @@ export function LoadWhitelistConfig() {
   return window['go']['main']['App']['LoadWhitelistConfig']();
 }
 
+export function LookupPublicIP() {
+  return window['go']['main']['App']['LookupPublicIP']();
+}
+
 export function OpenFullDiskAccessSettings() {
   return window['go']['main']['App']['OpenFullDiskAccessSettings']();
 }

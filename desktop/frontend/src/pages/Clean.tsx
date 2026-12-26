@@ -27,7 +27,6 @@ import { formatBytes, shortenHome } from '../utils/format';
 import { ActiveWeather } from '../utils/weather';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { MascotStage, MascotState } from '../components/MascotStage';
-import { DeepAuditWorkbench } from './DeepAudit';
 
 export interface CleanScanStageStatus {
   clean: boolean;
@@ -52,6 +51,7 @@ interface CleanPageProps {
   onPrecheck: (selectedIDs: string[]) => Promise<services.CleanPrecheckResult>;
   onExecute: (selectedIDs: string[], includeSystem: boolean, moveToTrash: boolean, dryRun: boolean) => void;
   onOpenTrash: () => void;
+  onOpenAudit: () => void;
   onReveal: (path: string) => void;
   onAddWhitelist: (path: string) => Promise<void>;
 }
@@ -96,11 +96,11 @@ export const CleanPage: React.FC<CleanPageProps> = ({
   onPrecheck,
   onExecute,
   onOpenTrash,
+  onOpenAudit,
   onReveal,
   onAddWhitelist,
 }) => {
   const prefersReduced = Boolean(useReducedMotion());
-  const [showDeepAudit, setShowDeepAudit] = useState(false);
   const [includeSystem, setIncludeSystem] = useState(false);
   const [moveToTrash, setMoveToTrash] = useState(true);
   const [precheck, setPrecheck] = useState<services.CleanPrecheckResult | null>(null);
@@ -209,21 +209,6 @@ export const CleanPage: React.FC<CleanPageProps> = ({
 
   const busy = scanning || executing;
   const cornerMascotState: MascotState = busy ? 'scanning' : lastExecResult ? 'done' : 'idle';
-
-  // Advanced Entry: Layer 2 Deep Audit Workbench (P3)
-  if (showDeepAudit) {
-    return (
-      <DeepAuditWorkbench
-        dict={dict}
-        lang={lang}
-        homeDir={homeDir}
-        weather={weather}
-        healthScore={healthScore}
-        onBack={() => setShowDeepAudit(false)}
-        onReveal={onReveal}
-      />
-    );
-  }
 
   return (
     <div className="mx-auto flex h-full w-full max-w-5xl flex-col gap-3.5">
@@ -382,15 +367,15 @@ export const CleanPage: React.FC<CleanPageProps> = ({
           </label>
         </div>
 
-        {/* Advanced Entry: Deep Audit */}
+        {/* Flagship Shortcut: AI Residual Audit */}
         <button
           type="button"
-          onClick={() => setShowDeepAudit(true)}
+          onClick={onOpenAudit}
           className="aera-btn-secondary flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 font-medium transition hover:bg-[var(--bg-hover)]"
           style={{ color: 'var(--text-secondary)' }}
         >
           <Shield className="h-3.5 w-3.5" />
-          <span>{dict.clean.deepAuditEntry}</span>
+          <span>{lang === 'zh-CN' ? 'AI 残留审计' : 'AI Residual Audit'}</span>
           <ChevronRight className="h-3 w-3 opacity-60" />
         </button>
       </div>

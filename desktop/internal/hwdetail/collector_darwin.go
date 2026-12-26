@@ -10,6 +10,7 @@ package hwdetail
 import "C"
 
 import (
+	"context"
 	"math"
 	"strings"
 	"sync"
@@ -175,19 +176,25 @@ func (c *Collector) Collect(includeNetGeo bool) HardwareDetail {
 		d.WiFiTxRateMbps = math.Round(float64(fast.wifi_tx_rate_mbps))
 	}
 
-	// Local IPv4, active proxy & async cached public IP / geo / ISP
-	if includeNetGeo {
-		ng := c.netGeo.Snapshot(true)
-		d.LocalIPv4 = ng.localIPv4
-		d.PublicIP = ng.publicIP
-		d.PublicGeo = ng.publicGeo
-		d.PublicISP = ng.publicISP
-		d.PublicCountry = ng.publicCountry
-		d.ProxySummary = ng.proxySummary
-		d.ProxyAddr = ng.proxyAddr
-	}
+	// Local IPv4 & active proxy state (strictly local, ZERO unsolicited outbound network requests).
+	// Any previously user-requested Public IP result is passively included until local network changes.
+	ng := c.netGeo.SnapshotLocal()
+	d.LocalIPv4 = ng.localIPv4
+	d.PublicIP = ng.publicIP
+	d.PublicGeo = ng.publicGeo
+	d.PublicISP = ng.publicISP
+	d.PublicCountry = ng.publicCountry
+	d.ProxySummary = ng.proxySummary
+	d.ProxyAddr = ng.proxyAddr
 
 	return d
+}
+
+// LookupPublicIP performs an explicit user-initiated HTTPS-only public IP/Geo/ISP lookup
+// (https://ipwho.is/) and returns the updated HardwareDetail snapshot.
+func (c *Collector) LookupPublicIP(ctx context.Context) HardwareDetail {
+	c.netGeo.LookupPublicIPNow(ctx)
+	return c.Collect(false)
 }
 
 func wifiQualityLabel(rssi int) string {

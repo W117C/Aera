@@ -49,7 +49,7 @@ interface DeepAuditProps {
   homeDir: string;
   weather: ActiveWeather;
   healthScore: number;
-  onBack: () => void;
+  onBack?: () => void;
   onReveal: (path: string) => void;
 }
 
@@ -653,15 +653,19 @@ export const DeepAuditWorkbench: React.FC<DeepAuditProps> = ({
       {/* Top Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={onBack}
-            className="aera-btn-secondary flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            {dict.nav.back}
-          </button>
-          <span className="aera-legible text-sm font-semibold">{dict.clean.deepAuditEntry}</span>
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="aera-btn-secondary flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              {dict.nav.back}
+            </button>
+          )}
+          <span className="aera-legible text-sm font-semibold">
+            {lang === 'zh-CN' ? 'AI 工具残留审计' : 'AI Residual Audit'}
+          </span>
 
           <div
             role="tablist"

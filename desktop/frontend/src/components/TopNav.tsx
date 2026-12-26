@@ -3,7 +3,7 @@ import { motion } from 'framer-motion';
 import { Clock, Settings, ShieldAlert, Terminal } from 'lucide-react';
 import { Dict } from '../i18n';
 
-export type MainTab = 'home' | 'clean' | 'space' | 'apps';
+export type MainTab = 'home' | 'audit' | 'clean' | 'space' | 'apps';
 export type ViewRoute = MainTab | 'monitor' | 'history' | 'settings';
 
 interface TopNavProps {
@@ -29,6 +29,7 @@ export const TopNav: React.FC<TopNavProps> = ({
 }) => {
   const tabs: Array<{ id: MainTab; label: string }> = [
     { id: 'home', label: dict.nav.home },
+    { id: 'audit', label: dict.nav.audit },
     { id: 'clean', label: dict.nav.clean },
     { id: 'space', label: dict.nav.space },
     { id: 'apps', label: dict.nav.apps },
@@ -37,7 +38,7 @@ export const TopNav: React.FC<TopNavProps> = ({
   const activeMain: MainTab | null =
     active === 'home' || active === 'monitor'
       ? 'home'
-      : active === 'clean' || active === 'space' || active === 'apps'
+      : active === 'audit' || active === 'clean' || active === 'space' || active === 'apps'
         ? active
         : null;
 
@@ -124,7 +125,7 @@ export const TopNav: React.FC<TopNavProps> = ({
               key={tab.id}
               type="button"
               onClick={() => onNavigate(tab.id)}
-              className="relative cursor-pointer rounded-full px-4 py-1.5 text-[12.5px] font-medium transition-colors"
+              className="relative cursor-pointer rounded-full px-3.5 py-1.5 text-[12.5px] font-medium transition-colors"
               style={{ color: isSelected ? 'var(--text-primary)' : 'var(--text-secondary)' }}
             >
               {isSelected && (
