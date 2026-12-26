@@ -2,7 +2,7 @@
 """Tests for scripts/release_workflow_gate.py.
 
 Two halves: the gate's decisions against scripted GitHub data, and a lock that
-the gate's skip rules match the `paths` filters of the four required workflows
+the gate's skip rules match the `paths` filters of the required workflows
 for every tracked file, so neither side can drift alone.
 """
 
@@ -25,10 +25,9 @@ sys.modules["gate"] = gate
 spec.loader.exec_module(gate)
 
 WORKFLOW_FILES = {
-    "Check": "check.yml",
-    "Validation": "test.yml",
+    "Aera CI": "ci.yml",
     "CodeQL": "codeql.yml",
-    "Nix": "nix.yml",
+    "Secrets": "secrets.yml",
 }
 
 GREEN = {"event": "push", "status": "completed", "conclusion": "success"}
@@ -40,8 +39,8 @@ def all_green() -> list[dict]:
     return [{"name": w, **GREEN} for w in gate.REQUIRED]
 
 
-def secrets_only() -> list[dict]:
-    return [{"name": "Secrets", **GREEN}]
+def always_green() -> list[dict]:
+    return [{"name": name, **GREEN} for name in ("Aera CI", "Secrets")]
 
 
 def commit_response(args, payload):
@@ -70,7 +69,7 @@ class FakeApi:
 
 
 def evaluate(history):
-    return gate.evaluate("tw93/Mole", history[0][0], api=FakeApi(history))
+    return gate.evaluate("W117C/Aera", history[0][0], api=FakeApi(history))
 
 
 class GateDecisions(unittest.TestCase):
@@ -78,18 +77,19 @@ class GateDecisions(unittest.TestCase):
         payload = {"files": [{"filename": "docs/archive/entry.md", "previous_filename": "mole", "status": "renamed"}],
                    "parents": [{"sha": "old"}]}
         with patch.object(gate, "_gh", side_effect=lambda args: commit_response(args, payload)):
-            files, parent = gate.commit_for("tw93/Mole", "new")
+            files, parent = gate.commit_for("W117C/Aera", "new")
         self.assertEqual(parent, "old")
         self.assertEqual(files, ["docs/archive/entry.md", "mole"])
-        notes, problems = evaluate([("new", files, secrets_only()), ("old", ["mole"], all_green())])
+        notes, problems = evaluate([("new", files, always_green()), ("old", ["mole"], all_green())])
         self.assertEqual(notes, [])
-        self.assertEqual(len(problems), 4, problems)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertTrue(problems[0].startswith("CodeQL "), problems)
 
     def test_commit_paths_accept_ordinary_files_but_refuse_incomplete_renames(self):
         for status, extra, expected in [("modified", {}, ["SYNC.md"]), ("renamed", {}, None)]:
             payload = {"files": [{"filename": "SYNC.md", "status": status, **extra}], "parents": [{"sha": "old"}]}
             with self.subTest(status=status), patch.object(gate, "_gh", side_effect=lambda args: commit_response(args, payload)):
-                files, parent = gate.commit_for("tw93/Mole", "new")
+                files, parent = gate.commit_for("W117C/Aera", "new")
                 self.assertEqual(files, expected)
                 self.assertEqual(parent, "old")
 
@@ -97,13 +97,14 @@ class GateDecisions(unittest.TestCase):
         notes, problems = evaluate([("t", ["mole"], all_green())])
         self.assertEqual(problems, [])
 
-    def test_docs_only_tag_inherits_every_workflow_from_the_code_parent(self):
+    def test_docs_only_tag_inherits_only_codeql_from_the_code_parent(self):
         notes, problems = evaluate([
-            ("t", ["SYNC.md", ".cursor/rules/mole-test-safety.mdc"], secrets_only()),
+            ("t", ["SYNC.md", ".cursor/rules/mole-test-safety.mdc"], always_green()),
             ("c", ["lib/clean/user.sh"], all_green()),
         ])
         self.assertEqual(problems, [])
-        self.assertEqual(len(notes), 4)
+        self.assertEqual(len(notes), 1)
+        self.assertIn("CodeQL", notes[0])
 
     def test_secrets_has_no_filter_so_it_must_run_on_the_tag(self):
         runs = [r for r in all_green() if r["name"] != "Secrets"]
@@ -114,21 +115,23 @@ class GateDecisions(unittest.TestCase):
     def test_a_pull_request_run_is_not_evidence(self):
         runs = [dict(r, event="pull_request") for r in all_green()]
         notes, problems = evaluate([("t", ["mole"], runs), ("c", ["mole"], all_green())])
-        self.assertEqual(len(problems), 5, problems)
+        self.assertEqual(len(problems), 3, problems)
 
     def test_a_rerun_by_dispatch_recovers_a_red_push_run(self):
-        runs = all_green() + [{"name": "Nix", **RED}]
-        runs[3] = {"name": "Nix", "event": "workflow_dispatch", "status": "completed", "conclusion": "success"}
+        runs = [{"name": "Aera CI", **GREEN, "event": "workflow_dispatch"},
+                {"name": "Aera CI", **RED}, *all_green()[1:]]
         notes, problems = evaluate([("t", ["mole"], runs)])
         self.assertEqual(problems, [])
 
     def test_source_under_a_docs_folder_is_code(self):
-        notes, problems = evaluate([("t", ["docs/tools/fix.sh"], secrets_only()), ("c", ["mole"], all_green())])
-        self.assertEqual(len(problems), 4, problems)
+        notes, problems = evaluate([("t", ["docs/tools/fix.sh"], always_green()), ("c", ["mole"], all_green())])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertTrue(problems[0].startswith("CodeQL "), problems)
 
     def test_a_merge_without_runs_blocks(self):
-        notes, problems = evaluate([("t", ["SYNC.md"], secrets_only()), ("m", None, []), ("c", ["mole"], all_green())])
-        self.assertEqual(len(problems), 4, problems)
+        notes, problems = evaluate([("t", ["SYNC.md"], always_green()), ("m", None, []), ("c", ["mole"], all_green())])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertTrue(problems[0].startswith("CodeQL "), problems)
         self.assertIn("merge", problems[0])
 
     def test_an_unreadable_run_list_blocks_with_a_next_action(self):
@@ -138,7 +141,7 @@ class GateDecisions(unittest.TestCase):
         gate.runs_for = broken
         try:
             import io, contextlib, os
-            os.environ.update(GITHUB_REPOSITORY="tw93/Mole", TARGET_SHA="t" * 40, TAG="V0.0.0")
+            os.environ.update(GITHUB_REPOSITORY="W117C/Aera", TARGET_SHA="t" * 40, TAG="V0.0.0")
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 status = gate.main()
@@ -148,7 +151,7 @@ class GateDecisions(unittest.TestCase):
         self.assertIn("Next action:", out.getvalue())
 
     def test_full_run_page_cannot_prove_a_filtered_skip(self):
-        runs = secrets_only() + [{"name": "Other", **GREEN}] * 99 + [{"name": "Check", **RED}]
+        runs = always_green() + [{"name": "Other", **GREEN}] * 98 + [{"name": "CodeQL", **RED}]
 
         def run_list(args):
             sha = args[args.index("--commit") + 1]
@@ -157,64 +160,70 @@ class GateDecisions(unittest.TestCase):
 
         with patch.object(gate, "_gh", side_effect=run_list), \
                 patch.object(gate, "commit_for", return_value=(["SYNC.md"], "parent")):
-            notes, problems = gate.evaluate("tw93/Mole", "tag")
-            self.assertTrue(any(p.startswith("Check ") for p in problems), (notes, problems))
-            runs[:100] = all_green() * 20
-            self.assertEqual(gate.evaluate("tw93/Mole", "tag"), ([], []))
+            notes, problems = gate.evaluate("W117C/Aera", "tag")
+            self.assertTrue(any(p.startswith("CodeQL ") for p in problems), (notes, problems))
+            runs[:] = all_green() * 34
+            self.assertEqual(gate.evaluate("W117C/Aera", "tag"), ([], []))
 
     def test_a_red_run_on_an_intermediate_docs_commit_blocks(self):
-        # README.md is read by Check, so Check ran there and failed.
         notes, problems = evaluate([
-            ("t", ["SYNC.md"], secrets_only()),
-            ("r", ["README.md"], [{"name": "Check", **RED}, {"name": "Validation", **GREEN}]),
+            ("t", ["SYNC.md"], always_green()),
+            ("r", ["README.md"], [{"name": "CodeQL", **RED, "event": "workflow_dispatch"}]),
             ("c", ["mole"], all_green()),
         ])
-        self.assertTrue(any(p.startswith("Check on r") for p in problems), problems)
+        self.assertTrue(any(p.startswith("CodeQL on r") for p in problems), problems)
 
     def test_code_without_a_run_blocks_even_behind_docs(self):
         notes, problems = evaluate([
-            ("t", ["SYNC.md"], secrets_only()),
+            ("t", ["SYNC.md"], always_green()),
             ("s", ["lib/core/file_ops.sh"], []),  # pushed with [skip ci]
             ("c", ["mole"], all_green()),
         ])
-        self.assertEqual(len(problems), 4, problems)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertTrue(problems[0].startswith("CodeQL "), problems)
         self.assertIn("lib/core/file_ops.sh", problems[0])
 
     def test_a_file_the_workflow_reads_without_its_run_blocks(self):
-        # Check reads docs/*.md; CodeQL and Nix do not.
+        # Even docs-only commits need Aera CI and Secrets on the target itself.
         notes, problems = evaluate([
-            ("t", ["docs/weekly-audit.md"], [{"name": "Check", **GREEN}, *secrets_only()]),
-            ("c", ["mole"], all_green()),
-        ])
-        self.assertEqual(problems, [])
-        notes, problems = evaluate([
-            ("t", ["docs/weekly-audit.md"], [{"name": "Validation", **GREEN}, *secrets_only()]),
+            ("t", ["docs/weekly-audit.md"], [{"name": "Secrets", **GREEN}]),
             ("c", ["mole"], all_green()),
         ])
         self.assertEqual(len(problems), 1, problems)
-        self.assertIn("Check has no run on t", problems[0])
+        self.assertIn("Aera CI has no run on t", problems[0])
 
     def test_a_cancelled_ancestor_run_is_not_evidence(self):
         notes, problems = evaluate([
-            ("t", ["SYNC.md"], secrets_only()),
+            ("t", ["SYNC.md"], always_green()),
             ("b", ["lib/clean/dev.sh"], [{"name": w, **CANCELLED} for w in gate.REQUIRED]),
             ("c", ["mole"], all_green()),
         ])
-        self.assertEqual(len(problems), 4, problems)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertTrue(problems[0].startswith("CodeQL "), problems)
 
     def test_a_non_green_run_on_the_tag_itself_blocks(self):
         runs = all_green()
-        runs[1] = {"name": "Validation", **CANCELLED}
+        runs[1] = {"name": "CodeQL", **CANCELLED}
         notes, problems = evaluate([("t", ["mole"], runs), ("c", ["mole"], all_green())])
         self.assertEqual(len(problems), 1, problems)
 
+    def test_older_success_cannot_hide_a_newer_cancelled_or_pending_run(self):
+        for state in (CANCELLED, RED, {"event": "push", "status": "in_progress", "conclusion": None}):
+            runs = [{"name": "Aera CI", **state}, *all_green()]
+            with self.subTest(state=state):
+                _, problems = evaluate([("t", ["mole"], runs)])
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("Aera CI on t did not pass", problems[0])
+
     def test_unreadable_or_truncated_file_lists_block(self):
-        notes, problems = evaluate([("t", None, secrets_only()), ("c", ["mole"], all_green())])
-        self.assertEqual(len(problems), 4, problems)
+        notes, problems = evaluate([("t", None, always_green()), ("c", ["mole"], all_green())])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertTrue(problems[0].startswith("CodeQL "), problems)
 
     def test_no_run_anywhere_in_the_window_blocks(self):
-        notes, problems = evaluate([("t", ["SYNC.md"], secrets_only()), ("d", ["SECURITY_AUDIT.md"], [])])
-        self.assertEqual(len(problems), 4, problems)
+        notes, problems = evaluate([("t", ["SYNC.md"], always_green()), ("d", ["SECURITY_AUDIT.md"], [])])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertTrue(problems[0].startswith("CodeQL "), problems)
 
 
 def glob_to_regex(pattern: str) -> re.Pattern:
@@ -259,7 +268,10 @@ def path_filters(workflow_file: str) -> dict[str, list[str]]:
             continue
         line = re.search(r"^    paths: \[(.*)\]$", block.group(1), re.M)
         if line is None:
-            raise AssertionError(f"{workflow_file} {event} has no one-line paths list")
+            if re.search(r"^    paths(-ignore)?:", block.group(1), re.M):
+                raise AssertionError(f"{workflow_file} {event} needs a one-line paths list")
+            filters[event] = ["**"]
+            continue
         filters[event] = [p.strip().strip("'\"") for p in line.group(1).split(",")]
     if not re.search(r"^  workflow_dispatch:", text, re.M):
         raise AssertionError(f"{workflow_file} lost workflow_dispatch, the recovery path for a missing run")
@@ -286,8 +298,10 @@ class FiltersMatchTheGate(unittest.TestCase):
                      ".claude/rules/x.py", "skills/mole/SKILL.md", "docs/mole"]
         return sorted(set(tracked + synthetic))
 
-    def test_every_required_workflow_filters_push_and_pull_request(self):
+    def test_every_required_workflow_handles_push_and_pull_request(self):
         for workflow, workflow_file in WORKFLOW_FILES.items():
+            text = (ROOT / ".github/workflows" / workflow_file).read_text()
+            self.assertIn(f"name: {workflow}", text.splitlines())
             filters = path_filters(workflow_file)
             self.assertEqual(set(filters), {"push", "pull_request"}, workflow_file)
             self.assertEqual(filters["push"], filters["pull_request"], workflow_file)
@@ -295,7 +309,7 @@ class FiltersMatchTheGate(unittest.TestCase):
                 # The emulation knows *, ** and a leading !; GitHub also treats
                 # + [ ] ? as special, so a pattern using them needs it extended.
                 self.assertRegex(pattern, r"^!?[A-Za-z0-9_./*-]+$", workflow_file)
-        self.assertEqual(set(WORKFLOW_FILES) | {"Secrets"}, set(gate.REQUIRED))
+        self.assertEqual(set(WORKFLOW_FILES), set(gate.REQUIRED))
 
     def test_secrets_runs_on_every_change(self):
         text = (ROOT / ".github" / "workflows" / "secrets.yml").read_text()
@@ -317,17 +331,17 @@ class FiltersMatchTheGate(unittest.TestCase):
             mismatched = [p for p in paths if triggers(patterns, p) == gate.skippable(workflow, p)]
             self.assertEqual(mismatched, [], f"{workflow_file} and the gate disagree")
 
-    def test_code_always_triggers_and_plain_docs_never_do(self):
+    def test_code_always_triggers_and_only_codeql_filters_plain_docs(self):
         for workflow, workflow_file in WORKFLOW_FILES.items():
             patterns = path_filters(workflow_file)["push"]
             for path in ("mole", "lib/core/file_ops.sh", "cmd/analyze/main.go", "tests/cli.bats",
-                         ".github/workflows/release.yml", "scripts/release_workflow_gate.py"):
+                         ".github/workflows/ci.yml", "scripts/release_workflow_gate.py"):
                 self.assertTrue(triggers(patterns, path), f"{workflow_file} skips {path}")
             for path in ("SYNC.md", ".claude/references/product-sync.md", "CONTRIBUTORS.svg"):
-                self.assertFalse(triggers(patterns, path), f"{workflow_file} runs for {path}")
+                self.assertEqual(triggers(patterns, path), workflow != "CodeQL", f"{workflow_file} and {path}")
             # The guidance budget and source-ban gates in check.sh read these.
             for path in ("AGENTS.md", ".claude/rules/clean.md", "README_CN.md"):
-                self.assertEqual(triggers(patterns, path), workflow == "Check", f"{workflow_file} and {path}")
+                self.assertEqual(triggers(patterns, path), workflow != "CodeQL", f"{workflow_file} and {path}")
 
 
 if __name__ == "__main__":

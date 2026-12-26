@@ -694,13 +694,13 @@ EOF
 }
 
 @test "mo analyze binary is valid" {
-	if [[ -f "$PROJECT_ROOT/bin/analyze-go" ]]; then
-		[ -x "$PROJECT_ROOT/bin/analyze-go" ]
-		run file "$PROJECT_ROOT/bin/analyze-go"
-		[[ "$output" == *"Mach-O"* ]] || [[ "$output" == *"executable"* ]] || return 1
-	else
-		skip "analyze-go binary not built"
-	fi
+	# A clean checkout uses the same freshly built helper as the JSON tests.
+	local binary="$PROJECT_ROOT/bin/analyze-go"
+	[[ -f "$binary" ]] || binary="${ANALYZE_BIN:-}"
+	[ -x "$binary" ] || { echo "No analyze helper. Run make build or install Go."; return 1; }
+	run file "$binary"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"Mach-O"* ]] || [[ "$output" == *"executable"* ]] || return 1
 }
 
 @test "mo clean --debug creates debug log file" {

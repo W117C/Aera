@@ -19,8 +19,8 @@ are whole comments, and trailing ` # ...` comments, are ignored, so a comment ex
   `MOLE_SYSTEM_GIT_STUB="/usr/bin/git"` (lib/manage/update.sh), the shim tests `== /usr/bin/git || ...
   -ef /usr/bin/git ]]` and the derived real binary `$developer_dir/usr/bin/git` (lib/clean/purge_shared.sh),
   and comments.
-- README copies keep code blocks in English (.claude/rules/readme.md): every code line of a README_*.md, with
-  its `#` comment removed, must appear among the code lines of README.md. Only the comments are localized.
+- README copies keep code blocks in English. Each translation is checked against the English
+  source for its product, with localized `#` comments removed.
 
 An allowlist, when one is needed, only shrinks: a listed file that no longer matches fails until dropped.
 """
@@ -32,6 +32,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+MOLE_README = "docs/UPSTREAM_MOLE_README.md"
+# These translations still document Mole. Aera owns README.md and README_CN.md.
+MOLE_COPIES = {f"README_{lang}.md" for lang in ("DE", "FR", "JA", "KR", "PL", "PT-BR", "RU", "TW", "UA")}
 
 PLUTIL_P = re.compile(r"\bplutil[\"']?\s+-p(?![\w-])")
 GIT_SHIM_PATH = re.compile(r"(?<![\w}/$.-])/usr/bin/git(?![\w/.-])[\"']?")
@@ -122,15 +125,17 @@ def problems(shell: dict[str, str], readmes: dict[str, str]) -> list[str]:
     for rel in sorted(set(GIT_SHIM_FILES) - hits["git"]):
         found.append(f"{rel}: listed for the git shim but no longer matches; drop the entry")
 
-    english = set(readme_code(readmes.get("README.md", "")))
-    if not english:
-        found.append("README.md: no code lines found; the README code-block check cannot judge the copies")
+    english = {name: set(readme_code(readmes.get(name, ""))) for name in ("README.md", MOLE_README)}
+    for name, lines in english.items():
+        if not lines:
+            found.append(f"{name}: no code lines found; the README code-block check cannot judge the copies")
     for rel, text in sorted(readmes.items()):
-        if rel == "README.md":
+        if rel in english:
             continue
+        source = MOLE_README if rel in MOLE_COPIES else "README.md"
         for line in readme_code(text):
-            if line not in english:
-                found.append(f"{rel}: code line not in README.md, keep code blocks English: {line.strip()[:80]}")
+            if line not in english[source]:
+                found.append(f"{rel}: code line not in {source}, keep code blocks English: {line.strip()[:80]}")
     return found
 
 
@@ -139,6 +144,7 @@ def load() -> tuple[dict[str, str], dict[str, str]]:
     paths += sorted((ROOT / "bin").glob("*.sh")) + sorted((ROOT / "lib").rglob("*.sh"))
     shell = {p.relative_to(ROOT).as_posix(): p.read_text(encoding="utf-8") for p in paths if p.is_file()}
     readmes = {p.name: p.read_text(encoding="utf-8") for p in sorted(ROOT.glob("README*.md"))}
+    readmes[MOLE_README] = (ROOT / MOLE_README).read_text(encoding="utf-8")
     return shell, readmes
 
 
@@ -184,20 +190,20 @@ def self_test() -> int:
         if problems(trial, readmes):
             print(f"self-test: {name} was reported but is allowed")
             failed = 1
-    copies = [r for r in readmes if r != "README.md"]
-    if copies:
+    for copy, source, other in (("README_CN.md", "README.md", MOLE_README), ("README_DE.md", MOLE_README, "README.md")):
+        if copy not in readmes:
+            print(f"self-test: missing README copy {copy}")
+            return 1
         trial = dict(readmes)
-        trial[copies[0]] = readmes[copies[0]] + "\n```bash\nmo clean  # 清理\n清理完成，释放 2GB\n```\n"
+        foreign = next(line for line in readme_code(readmes[other]) if line not in readme_code(readmes[source]))
+        trial[copy] += f"\n```bash\n{foreign}\n```\n"
         if not problems(shell, trial):
-            print("self-test: a localized README code line was not caught")
+            print(f"self-test: {copy} accepted a line from the wrong README")
             failed = 1
-        trial[copies[0]] = readmes[copies[0]] + "\n```bash\n# 预览\nmo clean --dry-run  # 预览\n```\n"
+        trial[copy] = readmes[copy] + f"\n```bash\n# 预览\n{readme_code(readmes[source])[0]}  # 预览\n```\n"
         if problems(shell, trial):
             print("self-test: a localized README comment was reported but is allowed")
             failed = 1
-    else:
-        print("self-test: no README copies to test")
-        failed = 1
     for name, allowlist in (("plutil -p", PLUTIL_P_FILES), ("git shim", GIT_SHIM_FILES)):
         saved = dict(allowlist)
         allowlist["lib/gone.sh"] = "stale"

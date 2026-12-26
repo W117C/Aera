@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Release gate: every required workflow passed for the tagged commit.
 
-Check, Validation, CodeQL and Nix carry path filters, so a commit that only
-changes files a workflow never reads has no run of it. For such a workflow the
+Only CodeQL filters paths. Aera CI and Secrets must run on the exact commit.
+When CodeQL skips documentation-only changes, the
 gate walks back to the nearest ancestor the workflow did run on and requires
 that run to be green, with every commit on the way changing only files the same
 workflow skips. A red, cancelled or still-running run is never evidence, and a
@@ -27,15 +27,13 @@ import subprocess
 import sys
 
 RUN_LIMIT = 100
-REQUIRED = ("Check", "Validation", "CodeQL", "Nix", "Secrets")
+REQUIRED = ("Aera CI", "CodeQL", "Secrets")
 EVIDENCE_EVENTS = {"push", "workflow_dispatch", "schedule"}
 
-# Source in any directory is code, even under docs/ or .claude/: shfmt,
-# treefmt and goimports match these by name across the whole tree.
+# Mirror the positive patterns that override CodeQL exclusions.
 CODE = re.compile(r"\.(sh|bash|bats|go|nix|py|ps1)$|(^|/)(mole|mo)$")
 
-# Files no workflow needs to see: documentation, images, agent guidance and
-# packaging metadata that no check, test or build reads.
+# CodeQL exclusions. Aera CI reads several of these during repository checks.
 NON_CODE = re.compile(
     r"\.md$"
     r"|^docs/"
@@ -51,50 +49,10 @@ NON_CODE = re.compile(
     r"|^plugins/"
 )
 
-# Non-code files a workflow still reads, so a change to them must run it.
-READS = {
-    # check.sh: diagnostic placement scans README, CONTRIBUTING, docs/*.md and
-    # the issue templates; the incident ledger and skill command audits read
-    # docs/incidents.md, skills/ and the plugin copy; the guidance budget reads
-    # AGENTS.md, .claude/rules and the .agents links, and the source bans read
-    # every README copy.
-    "Check": re.compile(
-        r"^README\.md$"
-        r"|^CONTRIBUTING\.md$"
-        r"|^docs/[^/]*\.md$"
-        r"|^\.github/ISSUE_TEMPLATE/"
-        r"|^skills/"
-        r"|^plugins/"
-        r"|^AGENTS\.md$"
-        r"|^README_[^/]*\.md$"
-        r"|^\.claude/rules/"
-        r"|^\.agents/"
-    ),
-    # tests/scripts.bats reads README, CONTRIBUTING and the release-notes skill,
-    # tests/format_on_edit_hook.bats the hook, the .agents links and the
-    # SKILL.md each link resolves to, and Security Checks the incident ledger.
-    "Validation": re.compile(
-        r"^README\.md$"
-        r"|^CONTRIBUTING\.md$"
-        r"|^docs/incidents\.md$"
-        r"|^\.claude/hooks/"
-        r"|^\.agents/"
-        r"|^\.claude/skills/[^/]+$"
-        r"|^\.claude/skills/[^/]+/SKILL\.md$"
-        r"|^\.claude/skills/release-notes/"
-        r"|^skills/mole/SKILL\.md$"
-    ),
-    "CodeQL": None,
-    "Nix": None,
-}
-
 
 def skippable(workflow: str, path: str) -> bool:
-    """True when a change to path alone does not trigger workflow."""
-    if workflow not in READS or CODE.search(path) or not NON_CODE.search(path):
-        return False
-    reads = READS[workflow]
-    return not (reads and reads.search(path))
+    """Only CodeQL has path filters. Unknown workflows must fail closed."""
+    return workflow == "CodeQL" and not CODE.search(path) and bool(NON_CODE.search(path))
 
 
 def _gh(args: list[str]) -> str:
@@ -149,8 +107,10 @@ def _evidence(runs: list[dict], workflow: str) -> list[dict]:
 
 
 def _passed(runs: list[dict], workflow: str) -> bool:
-    return any(r.get("status") == "completed" and r.get("conclusion") == "success"
-               for r in _evidence(runs, workflow))
+    # gh run list returns the newest runs first. A superseded success cannot
+    # certify a replacement that is pending, cancelled or failed.
+    evidence = _evidence(runs, workflow)
+    return bool(evidence) and evidence[0].get("status") == "completed" and evidence[0].get("conclusion") == "success"
 
 
 def evaluate(repo: str, target: str, api=None, limit: int = 100) -> tuple[list[str], list[str]]:

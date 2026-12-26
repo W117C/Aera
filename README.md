@@ -111,7 +111,8 @@ Download `Aera-0.1.0-arm64.dmg` from [GitHub Releases](https://github.com/W117C/
 
 ## Build from Source & Tests
 
-Prerequisites: macOS 12+ (Apple Silicon recommended), Go 1.24+, Node 22+ & `pnpm`, [Wails v2 CLI](https://wails.io/docs/gettingstarted/installation), Xcode Command Line Tools.
+Building Aera requires macOS 12 or newer (Apple Silicon recommended), Go 1.26+, Node 22+, `pnpm`, the [Wails v2 CLI](https://wails.io/docs/gettingstarted/installation) and Xcode Command Line Tools.
+For macOS 12 compatibility, build the CLI helpers with the Go 1.26 toolchain specified in `go.mod`.
 
 ```bash
 git clone https://github.com/W117C/Aera.git

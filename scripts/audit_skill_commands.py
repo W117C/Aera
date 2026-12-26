@@ -38,8 +38,8 @@ INLINE_CODE = re.compile(r"`([^`\n]+)`")
 STOP_TOKENS = {"|", "||", "&&", ";", "#", "or", "then"}
 
 MACOS_SOURCES = {
-    "analyze": ["cmd/analyze/main.go", "cmd/analyze/json.go"],
-    "status": ["cmd/status/main.go"],
+    "analyze": ["cmd/analyze/main.go", "pkg/analyzecore/main.go", "pkg/analyzecore/json.go"],
+    "status": ["cmd/status/main.go", "pkg/statuscore/main.go"],
     "update": ["lib/manage/update.sh"],
     "remove": ["lib/manage/remove.sh"],
 }

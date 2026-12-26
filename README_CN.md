@@ -111,7 +111,8 @@ Aera 将维护重心聚焦在最具辨识度的 **「AI 工具残留审计」**�
 
 ## 从源码构建与测试
 
-前置依赖：macOS 12+（推荐 Apple Silicon）、Go 1.24+、Node 22+ / `pnpm`、[Wails v2 CLI](https://wails.io/docs/gettingstarted/installation)、Xcode Command Line Tools。
+构建 Aera 需要 macOS 12 或更新版本（推荐 Apple Silicon）、Go 1.26+、Node 22+、`pnpm`、[Wails v2 CLI](https://wails.io/docs/gettingstarted/installation) 和 Xcode Command Line Tools。
+如需兼容 macOS 12，请用 `go.mod` 指定的 Go 1.26 工具链构建命令行辅助程序。
 
 ```bash
 git clone https://github.com/W117C/Aera.git

@@ -34,10 +34,13 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 TIERS = [
     (
         "release",
-        "the release-flow pre-flight (.claude/skills/release-flow): make release-amd64 release-arm64, "
-        "scripts/check_release_minos.sh, the Nix workflow and scripts/e2e_macos.py on a real Mac before tagging",
+        "verify Aera version metadata, both CLI architectures with scripts/check_release_minos.sh, "
+        "and scripts/release_workflow_gate.py on the target commit before tagging",
         [
-            ".github/workflows/release.yml",
+            ".github/workflows/ci.yml",
+            "desktop/scripts/package_dmg.sh",
+            "desktop/wails.json",
+            "scripts/release_workflow_gate.py",
             "Makefile",
             "scripts/check_release_minos.sh",
             "package.nix",
@@ -90,7 +93,7 @@ TIERS = [
             "bin/installer.sh",
             "bin/slim.sh",
             "bin/optimize.sh",
-            "cmd/analyze/delete.go",
+            "pkg/analyzecore/delete.go",
         ],
     ),
     (

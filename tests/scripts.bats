@@ -68,23 +68,36 @@ SH
 	[ "$status" -eq 0 ]
 }
 
-@test "check workflow pins the shfmt version" {
-	local workflow="$PROJECT_ROOT/.github/workflows/check.yml"
-
-	run grep -F "go install mvdan.cc/sh/v3/cmd/shfmt@v3.13.1" "$workflow"
-	[ "$status" -eq 0 ] || return 1
-
-	run grep -E "brew install .*shfmt" "$workflow"
-	[ "$status" -ne 0 ] || return 1
+# Extract the actual command block, excluding YAML comments and other steps.
+ci_step() {
+    awk -v step="$1" '
+        /^      - / { found = ($0 == "      - name: " step); active = 0 }
+        found && /^        run: \|$/ { active = 1; next }
+        active && /^          / { sub(/^          /, ""); if ($0 !~ /^ *#/) { print; lines++ } }
+        END { if (!lines) exit 1 }
+    ' "$PROJECT_ROOT/.github/workflows/ci.yml"
 }
 
-@test "check workflow pins goimports to the project Go toolchain" {
-	run grep -F 'golang.org/x/tools/cmd/goimports@v0.49.0' \
-		"$PROJECT_ROOT/.github/workflows/check.yml"
-	[ "$status" -eq 0 ]
-	run grep -F 'golang.org/x/tools/cmd/goimports@latest' \
-		"$PROJECT_ROOT/.github/workflows/check.yml"
-	[ "$status" -ne 0 ]
+@test "Aera CI pins shfmt and checks the desktop bridges" {
+    run ci_step "Check formatting"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"go install mvdan.cc/sh/v3/cmd/shfmt@v3.13.1"* ]] || return 1
+    [[ "$output" == *"shfmt -i 4 -ci -sr -d desktop/bridge/"* ]] || return 1
+    ! grep -Eq '^[[:space:]]*brew install .*shfmt' "$PROJECT_ROOT/.github/workflows/ci.yml" || return 1
+}
+
+@test "Aera CI checks Go formatting with the project toolchain" {
+    local workflow="$PROJECT_ROOT/.github/workflows/ci.yml"
+    ci_step "Read Go toolchain" > "$HOME/toolchain.sh"
+    cd "$PROJECT_ROOT"
+    GITHUB_OUTPUT="$HOME/selected" /bin/bash -e "$HOME/toolchain.sh"
+    grep -Fxq "version=$(sed -n 's/^toolchain go//p' go.mod)" "$HOME/selected"
+    grep -Eq '^[[:space:]]+go-version: .*steps\.toolchain\.outputs\.version' "$workflow"
+    run ci_step "Check formatting"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"gofmt -l cmd internal pkg"* ]] || return 1
+    [[ "$output" == *'go env GOVERSION'* && "$output" == *'toolchain'* ]] || return 1
+    ! grep -Fq 'golang.org/x/tools/cmd/goimports@latest' "$workflow" || return 1
 }
 
 @test "diagnostic placement check keeps the support-only script off public surfaces" {
@@ -188,8 +201,9 @@ EOF
 @test "CI and local checks share the destructive sink audit" {
     run grep -F 'audit_destructive_sinks.py' "$PROJECT_ROOT/scripts/check.sh"
     [ "$status" -eq 0 ]
-    run grep -F 'scripts/audit_destructive_sinks.py' "$PROJECT_ROOT/.github/workflows/test.yml"
+    run ci_step "Check repository"
     [ "$status" -eq 0 ]
+    [[ "$output" == *"./scripts/check.sh --no-format"* ]] || return 1
 }
 
 @test "bats assertion audit catches negated assertions that cannot fail" {
@@ -309,8 +323,10 @@ BATS
 @test "release builds disable cgo and check minimum macOS version" {
     run /bin/bash -c "grep -q '^RELEASE_GO_ENV := CGO_ENABLED=0$' '$PROJECT_ROOT/Makefile'"
     [ "$status" -eq 0 ]
-    run /bin/bash -c "grep -q 'scripts/check_release_minos.sh' '$PROJECT_ROOT/.github/workflows/release.yml'"
+    run ci_step "Check CLI deployment targets"
     [ "$status" -eq 0 ]
+    [[ "$output" == *"make release-amd64 release-arm64"* ]] || return 1
+    [[ "$output" == *"scripts/check_release_minos.sh"* ]] || return 1
     [ -x "$PROJECT_ROOT/scripts/check_release_minos.sh" ]
     run grep -F 'MAX_RELEASE_MINOS:-12.0' "$PROJECT_ROOT/scripts/check_release_minos.sh"
     [ "$status" -eq 0 ]
@@ -331,8 +347,9 @@ BATS
         run grep -F "macOS $macos_major or newer" "$requirements_doc"
         [ "$status" -eq 0 ]
     done
-    run grep -F "Go $go_major_minor+" "$PROJECT_ROOT/CONTRIBUTING.md"
-    [ "$status" -eq 0 ]
+    for requirements_doc in README.md README_CN.md CONTRIBUTING.md; do
+        grep -Fq "Go $go_major_minor+" "$PROJECT_ROOT/$requirements_doc"
+    done
 }
 
 @test "release minos gate accepts 12.0 and rejects a newer deployment target" {
@@ -358,45 +375,33 @@ EOF
     [[ "$output" == *"minos 12.1 exceeds allowed 12.0"* ]] || return 1
 }
 
-@test "release workflow rejects a tag that differs from the source version" {
-    local workflow="$PROJECT_ROOT/.github/workflows/release.yml"
+@test "Aera package metadata rejects mismatched tags and versions" {
+    local verify="$HOME/metadata.sh" version
+    ci_step "Verify Aera package metadata" > "$verify"
+    cd "$PROJECT_ROOT"
+    version=$(python3 -c 'import json; print(json.load(open("desktop/wails.json"))["info"]["productVersion"])')
+    run env GITHUB_REF="refs/tags/v$version" /bin/bash -e "$verify"
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    run env GITHUB_REF="refs/tags/v$version-extra" /bin/bash -e "$verify"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Tag mismatch"* ]] || return 1
 
-    run grep -F 'name: Verify release tag matches source version' "$workflow"
-    [ "$status" -eq 0 ]
-    run grep -F "SOURCE_VERSION=\$(sed -n" "$workflow"
-    [ "$status" -eq 0 ]
-    run grep -F "EXPECTED_TAG=\"V\${SOURCE_VERSION}\"" "$workflow"
-    [ "$status" -eq 0 ]
-    run grep -F "\"\$RELEASE_TAG\" != \"\$EXPECTED_TAG\"" "$workflow"
-    [ "$status" -eq 0 ]
+    mkdir -p "$HOME/desktop/frontend" "$HOME/desktop/scripts"
+    cp desktop/wails.json "$HOME/desktop/"
+    cp desktop/scripts/package_dmg.sh "$HOME/desktop/scripts/"
+    printf '{"version":"0.0.0-invalid"}\n' > "$HOME/desktop/frontend/package.json"
+    cd "$HOME"
+    run env GITHUB_REF=refs/heads/main /bin/bash -e "$verify"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Version mismatch"* ]] || return 1
 }
 
-@test "release workflow keeps the Homebrew Core PR open (#1209)" {
-    local workflow="$PROJECT_ROOT/.github/workflows/release.yml"
-
-    run grep -F "Have you followed the [guidelines for contributing]" "$workflow"
-    [ "$status" -eq 0 ]
-    run grep -F "pulls?state=all&head=tw93:" "$workflow"
-    [ "$status" -eq 0 ]
-    run grep -F 'PR_STATE" != "open"' "$workflow"
-    [ "$status" -eq 0 ]
-    run grep -F 'core_status=published' "$workflow"
-    [ "$status" -eq 0 ]
-    run grep -F 'core_status=pr-open' "$workflow"
-    [ "$status" -eq 0 ]
-    run grep -F 'url_matches != 1 || sha_matches != 1' "$workflow"
-    [ "$status" -eq 0 ]
-    run grep -F 'already exists; refusing to overwrite it.' "$workflow"
-    [ "$status" -eq 0 ]
-    run grep -F "git push \"--force-with-lease=refs/heads/\${BRANCH}:\" origin \"\$BRANCH\"" "$workflow"
-    [ "$status" -eq 0 ]
-
-    run awk '
-        /name: Update Homebrew formula \(Official Core\)/ { in_step = 1 }
-        in_step && /continue-on-error:/ { found = 1 }
-        in_step && /name: Verify formula updates/ { exit found ? 1 : 0 }
-        END { if (!in_step) exit 1 }
-    ' "$workflow"
+@test "Aera CI has read-only repository access and cannot publish or open PRs" {
+    local workflow="$PROJECT_ROOT/.github/workflows/ci.yml"
+    grep -Eq '^  contents: read$' "$workflow"
+    ! grep -Eq '^[[:space:]]*[^# ]+:[[:space:]]+(write|write-all)|^[[:space:]]*permissions: .+' "$workflow" || return 1
+    ! grep -Eq '^[^#]*(gh (pr|issue|release) (create|edit|comment|upload)|git push|action-gh-release|HOMEBREW_GITHUB_API_TOKEN|PAT_TOKEN)' "$workflow" || return 1
+    run ci_step "Verify Aera package metadata"
     [ "$status" -eq 0 ]
 }
 
@@ -504,10 +509,12 @@ EOF
 
 @test "release gate inherits path-filtered workflows only through skippable commits" {
     command -v python3 > /dev/null 2>&1 || skip "python3 not available"
-    run grep -F 'run: python3 scripts/release_workflow_gate.py' "$PROJECT_ROOT/.github/workflows/release.yml"
+    run ci_step "Run Mole Shell Deletion & Safety Tests (BATS)"
     [ "$status" -eq 0 ]
+    [[ "$output" == *"tests/scripts.bats"* ]] || return 1
     run env PYTHONDONTWRITEBYTECODE=1 python3 "$PROJECT_ROOT/tests/release_gate_test.py"
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [[ "$output" =~ Ran\ [1-9][0-9]*\ tests ]] || { echo "$output"; return 1; }
 }
 
 @test "release ledger check fails stale SYNC rows and only reports uncited fixes" {
@@ -517,7 +524,7 @@ EOF
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
 }
 
-@test "Validation serial shard lists exactly the files test.sh runs sequentially" {
+@test "test.sh keeps timing-sensitive Bats suites sequential in both selection modes" {
     command -v python3 > /dev/null 2>&1 || skip "python3 not available"
     run python3 - "$PROJECT_ROOT" <<'EOF'
 import re
@@ -525,20 +532,19 @@ import sys
 from pathlib import Path
 
 root = Path(sys.argv[1])
-workflow = (root / ".github/workflows/test.yml").read_text()
 runner = (root / "scripts/test.sh").read_text()
-serial = re.findall(r"^\s+SERIAL: (.+)$", workflow, re.M)
+serial = "core_performance regression core_safe_functions clean_system_caches optimize uninstall_menu cli uninstall_review history"
 patterns = re.findall(r"^\s+(\*core_performance\.bats .*)\) _sequential_files\+=", runner, re.M)
-if len(serial) != 1 or len(patterns) != 2 or len(set(patterns)) != 1:
-    sys.exit(f"expected one SERIAL line and two identical case lines, got {serial!r} {patterns!r}")
+if len(patterns) != 2 or len(set(patterns)) != 1:
+    sys.exit(f"expected two identical case lines, got {patterns!r}")
 want = {p.strip().lstrip("*").removesuffix(".bats") for p in patterns[0].split("|")}
-got = set(serial[0].split())
+got = set(serial.split())
 if want != got:
-    sys.exit(f"test.sh sequential files {sorted(want)} != workflow SERIAL {sorted(got)}")
+    sys.exit(f"test.sh sequential files {sorted(want)} != expected serial set {sorted(got)}")
 missing = sorted(n for n in got if not (root / "tests" / f"{n}.bats").is_file())
 if missing:
     sys.exit(f"SERIAL names missing test files: {missing}")
-# test.sh matches by suffix (*cli.bats); the workflow by exact name.
+# The runner matches by suffix (*cli.bats). Reject accidental matches.
 shadowed = sorted(f.name for f in (root / "tests").glob("*.bats")
                   if f.stem not in got and any(f.name.endswith(f"{n}.bats") for n in got))
 if shadowed:
@@ -547,30 +553,27 @@ EOF
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
 }
 
-@test "Validation serial shard's extra files exist and are not sequential files" {
-    command -v python3 > /dev/null 2>&1 || skip "python3 not available"
-    run python3 - "$PROJECT_ROOT" <<'EOF'
-import re
-import sys
-from pathlib import Path
-
-root = Path(sys.argv[1])
-workflow = (root / ".github/workflows/test.yml").read_text()
-serial = re.findall(r"^\s+SERIAL: (.+)$", workflow, re.M)
-also = re.findall(r"^\s+SERIAL_SHARD_ALSO: (.+)$", workflow, re.M)
-if len(serial) != 1 or len(also) != 1:
-    sys.exit(f"expected one SERIAL and one SERIAL_SHARD_ALSO line, got {serial!r} {also!r}")
-names = also[0].split()
-missing = sorted(n for n in names if not (root / "tests" / f"{n}.bats").is_file())
-if missing:
-    sys.exit(f"SERIAL_SHARD_ALSO names missing test files: {missing}")
-both = sorted(set(names) & set(serial[0].split()))
-if both:
-    sys.exit(f"SERIAL_SHARD_ALSO repeats sequential files: {both}")
-if '" $SERIAL $SERIAL_SHARD_ALSO "' not in workflow:
-    sys.exit("the shard split no longer routes SERIAL_SHARD_ALSO to the serial shard")
-EOF
-    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+@test "Aera CI runs the complete safety and repository-check selection once" {
+    local selection="$HOME/suites" name
+    ci_step "Run Mole Shell Deletion & Safety Tests (BATS)" > "$HOME/run-bats.sh"
+    mkdir -p "$HOME/scripts"
+    cat > "$HOME/scripts/test.sh" <<'SCRIPT'
+#!/bin/bash
+[[ "$MOLE_TEST_NO_AUTH" == 1 ]] || exit 1
+printf '%s\n' "$@" >> "$HOME/suites"
+SCRIPT
+    chmod +x "$HOME/scripts/test.sh"
+    cd "$HOME"
+    /bin/bash -e "$HOME/run-bats.sh"
+    for name in file_ops_mole_delete file_ops_safe_remove_symlink path_validation_fuzz \
+        core_safe_functions manage_whitelist clean_core clean_user_core clean_system_caches \
+        clean_summary_cancel scripts audit_skill_commands cli installer_fd; do
+        grep -Fxq "tests/$name.bats" "$selection" || { echo "Missing $name"; return 1; }
+    done
+    [ -z "$(sort "$selection" | uniq -d)" ]
+    while read -r name; do
+        [ -f "$PROJECT_ROOT/$name" ] || { echo "Unknown suite $name"; return 1; }
+    done < "$selection"
 }
 
 @test "test runner lints test files in parallel and reports every failure in order" {
@@ -646,25 +649,18 @@ SCRIPT
     done
 }
 
-@test "release workflow keeps Homebrew distribution on official core only" {
-    run grep -q 'update-homebrew-core:' "$PROJECT_ROOT/.github/workflows/release.yml"
+@test "Aera CI builds both native helpers without updating Homebrew or publishing artifacts" {
+    local workflow="$PROJECT_ROOT/.github/workflows/ci.yml"
+    run ci_step "Build Standalone Native Helpers (aera-core & aera-menubar)"
     [ "$status" -eq 0 ]
-
-    run grep -Eq 'update-personal-tap:|tw93/homebrew-tap|PAT_TOKEN' "$PROJECT_ROOT/.github/workflows/release.yml"
-    [ "$status" -ne 0 ]
-
+    [[ "$output" == *"go build "*"./cmd/aera-core"* ]] || return 1
+    [[ "$output" == *"go build "*"./cmd/aera-menubar"* ]] || return 1
+    ! grep -Eq '^[^#]*(brew (bump|tap|publish)|update-homebrew|update-personal-tap|tw93/homebrew-tap|upload-release-asset|npm publish)' "$workflow" || return 1
     [ ! -e "$PROJECT_ROOT/scripts/update_homebrew_tap_formula.sh" ]
-
-    run grep -Eq 'Homebrew tap|personal tap' "$PROJECT_ROOT/.claude/skills/release-notes/SKILL.md"
-    [ "$status" -ne 0 ]
-    run grep -q 'Homebrew Core PR is workflow-driven' "$PROJECT_ROOT/.claude/skills/release-notes/SKILL.md"
-    [ "$status" -eq 0 ]
 }
 
 @test "no shell function shares another's body under a different name" {
-    # This gate also lives in check.sh, but CI runs scripts/test.sh and never
-    # check.sh, so without this case it could not block a pull request. The
-    # class it catches is invisible to grep: the copies that matter have
+    # The class this gate catches is invisible to grep: the copies that matter have
     # already had their variables renamed, which is why review reads them as
     # separate helpers. Run the script with --list to inspect every group.
     run python3 "$PROJECT_ROOT/scripts/audit_function_duplication.py"
@@ -878,16 +874,14 @@ PYTHON
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
 }
 
-@test "CI checks the published skill against both CLIs" {
-    run grep -F 'audit_skill_commands.py' "$PROJECT_ROOT/scripts/check.sh"
+@test "Aera CI audits command examples and plugin versions with full Git history" {
+    local check="$PROJECT_ROOT/scripts/check.sh"
+    run ci_step "Check repository"
     [ "$status" -eq 0 ]
-    run grep -F 'git fetch --no-tags --depth=1 origin windows' "$PROJECT_ROOT/.github/workflows/check.yml"
-    [ "$status" -eq 0 ]
-    run grep -E '^[[:space:]]+failures \+= version_problems\(PROJECT_ROOT\)$' "$PROJECT_ROOT/scripts/audit_skill_commands.py"
-    [ "$status" -eq 0 ]
-    # shellcheck disable=SC2016  # the literal workflow text, not an expansion here
-    run grep -F 'git fetch --no-tags --deepen=100 origin "$GITHUB_SHA"' "$PROJECT_ROOT/.github/workflows/check.yml"
-    [ "$status" -eq 0 ]
+    [[ "$output" == *"./scripts/check.sh --no-format"* ]] || return 1
+    grep -Eq '^[[:space:]]+fetch-depth: 0$' "$PROJECT_ROOT/.github/workflows/ci.yml"
+    grep -Eq '^[^#]*python3 .*audit_skill_commands\.py' "$check"
+    grep -Eq '^[[:space:]]+failures \+= version_problems\(PROJECT_ROOT\)$' "$PROJECT_ROOT/scripts/audit_skill_commands.py"
 }
 
 @test "test runner isolates module-loading temp state before sourcing core" {
@@ -980,7 +974,7 @@ incident_ledger() {
     local audit="$PROJECT_ROOT/scripts/audit_incidents.py"
     local head catchers
     head=$(git -C "$PROJECT_ROOT" rev-parse --short=8 HEAD)
-    catchers="\`check.sh --help shows usage information\`, \`TestDuIgnoresUseSystemDuWhenGNUDuIsFirstInPath\`, \`test_default_stops_after_first_failure\`, \`scripts/audit_timeout_status.py\`"
+    catchers="\`check.sh --help shows usage information\`, \`TestDuIgnoresUseSystemDuWhenGNUDuIsFirstInPath\`, \`TestSmartScanOutcome\`, \`test_default_stops_after_first_failure\`, \`scripts/audit_timeout_status.py\`"
 
     incident_ledger "| I-01 | 2026-10-26 | A defect | $head | $head | review | $catchers |"
     run python3 "$audit" --ledger "$BATS_TEST_TMPDIR/incidents.md"
@@ -1016,11 +1010,15 @@ incident_ledger() {
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
     [[ "$output" == "risk: deletion "*$'\n'"risk: privilege "* ]] || { echo "$output"; return 1; }
 
-    run python3 "$tiers" .github/workflows/release.yml install.sh lib/manage/update.sh
+    run python3 "$tiers" .github/workflows/ci.yml install.sh lib/manage/update.sh
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
     [[ "$output" == "risk: release "*$'\n'"risk: ci "*$'\n'"risk: install-update (install.sh and 1 more) "* ]] || { echo "$output"; return 1; }
 
-    run python3 "$tiers" docs/incidents.md .claude/rules/clean.md cmd/status/view.go tests/clean_core.bats
+    run python3 "$tiers" pkg/analyzecore/delete.go
+    [ "$status" -eq 0 ]
+    [[ "$output" == "risk: deletion "* ]] || return 1
+
+    run python3 "$tiers" docs/incidents.md .claude/rules/clean.md pkg/statuscore/view.go tests/clean_core.bats
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
     [ -z "$output" ]
 }
@@ -1116,8 +1114,9 @@ PYTHON
     [ "$status" -eq 0 ]
     run grep -F 'risk_tier.py' "$PROJECT_ROOT/scripts/check.sh"
     [ "$status" -eq 0 ]
-    run grep -F 'python3 scripts/audit_incidents.py' "$PROJECT_ROOT/.github/workflows/test.yml"
+    run ci_step "Check repository"
     [ "$status" -eq 0 ]
+    [[ "$output" == *"./scripts/check.sh --no-format"* ]] || return 1
 }
 
 # Exercise the CI script without reading the host's installed applications.
@@ -1183,48 +1182,26 @@ EOF
 }
 
 @test "bundle audit workflow reports incomplete scans separately from confirmed drift" {
-    local workflow="$PROJECT_ROOT/.github/workflows/bundle_audit.yml"
-    local root="$HOME/workflow"
-    mkdir -p "$root/scripts" "$root/bin"
+    local root="$HOME/workflow" result
+    mkdir -p "$root/scripts"
+    ci_step "Check bundle protection coverage" > "$root/check.sh"
     cd "$root"
-    awk '/^        run: \|/ {block++; active=1; next} /^      - name:/ {active=0} active && /^          / {sub(/^          /, ""); print > ("step" block)}' "$workflow"
-    grep -Fq "AUDIT_STATUS: \${{ steps.drift.outputs.status }}" "$workflow"
-    grep -Fq "steps.drift.outcome != 'success'" "$workflow"
-    sed -i.bak 's|/tmp/audit.txt|audit.txt|g' step1 step2
     cat > scripts/audit_bundle_drift.sh <<'AUDIT'
 #!/bin/bash
 echo "report $RESULT"
 exit "$RESULT"
 AUDIT
-    printf '%s\n' '#!/bin/bash' 'echo 15.0' > bin/sw_vers
-    cat > bin/gh <<'MOCK'
-#!/bin/bash
-echo "$*" >> calls
-if [[ "$2" == list ]]; then echo "$EXISTING_NUMBER"; fi
-MOCK
-    chmod +x scripts/audit_bundle_drift.sh bin/*
-    export PATH="$root/bin:$PATH" GITHUB_OUTPUT="$root/outputs"
-    local result title
-    for result in 0 1 2; do
-        : > outputs
-        : > calls
-        run env RESULT="$result" bash -e step1
+    chmod +x scripts/audit_bundle_drift.sh
+    for result in 0 1 2 130; do
+        run env RESULT="$result" /bin/bash -e check.sh
         [ "$status" -eq "$result" ]
-        if [[ "$result" == 0 ]]; then
-            [ ! -s outputs ]
-            continue
-        fi
-        [ "$(cat outputs)" = "status=$result" ]
-        title="Bundle audit incomplete on macOS 15.0"
-        if [[ "$result" == 2 ]]; then title="Bundle drift on macOS 15.0"; fi
-        export AUDIT_STATUS="$result"
-        EXISTING_NUMBER="" bash -e step2
-        grep -Fq -- "--search $title in:title" calls
-        grep -Fq "issue create --title $title --label bundle-drift --body report $result" calls
-        : > calls
-        EXISTING_NUMBER=42 bash -e step2
-        grep -Fxq "issue comment 42 --body report $result" calls
-        ! grep -q "issue create" calls || return 1
+        [[ "$output" == *"report $result"* ]] || return 1
+        case "$result" in
+            0) [[ "$output" != *"::error::"* ]] || return 1 ;;
+            1) [[ "$output" == *"Bundle audit incomplete"* ]] || return 1 ;;
+            2) [[ "$output" == *"Bundle drift"* ]] || return 1 ;;
+            130) [[ "$output" != *"Bundle drift"* ]] || return 1 ;;
+        esac
     done
 }
 

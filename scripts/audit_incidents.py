@@ -54,7 +54,7 @@ def defined_catchers() -> set[str]:
             if match:
                 name = match.group(1) if match.group(1) is not None else match.group(2)
                 names.add(re.sub(r"\\(.)", r"\1", name))
-    for directory in ("cmd", "internal"):
+    for directory in ("cmd", "internal", "pkg", "desktop/cmd", "desktop/internal"):
         for path in _source_files(directory, "*_test.go"):
             names.update(GO_TEST.findall(path.read_text("utf-8", errors="replace")))
     for directory in ("tests", "scripts"):
